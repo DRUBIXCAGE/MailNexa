@@ -7,8 +7,6 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-mailnexa}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-mailnexa_dev_password}
       POSTGRES_DB: ${POSTGRES_DB:-mailnexa}
-    ports:
-      - "5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -21,8 +19,7 @@ services:
     image: redis:7-alpine
     container_name: mailnexa-redis
     restart: unless-stopped
-    ports:
-      - "6379:6379"
+    command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD}"]
     volumes:
       - redis_data:/data
     healthcheck:
@@ -51,7 +48,7 @@ services:
       TEMP_FILE_MAX_AGE_SECONDS: ${TEMP_FILE_MAX_AGE_SECONDS:-3600}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     volumes:
       - template_assets:/data/templates
     command: >
@@ -73,6 +70,8 @@ services:
     environment:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-mailnexa}:${POSTGRES_PASSWORD:-mailnexa_dev_password}@db:5432/${POSTGRES_DB:-mailnexa}
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD}
       MAILNEXA_ENCRYPTION_KEY: ${MAILNEXA_ENCRYPTION_KEY:?Set MAILNEXA_ENCRYPTION_KEY in .env}
       TEMP_INVOICE_DIR: /tmp/mailnexa_invoices
       TEMPLATE_STORAGE_DIR: /data/templates
@@ -120,7 +119,7 @@ services:
     environment:
       INTERNAL_API_URL: http://backend:8000
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
 
 volumes:
   postgres_data:
