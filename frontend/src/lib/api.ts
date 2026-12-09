@@ -1,0 +1,721 @@
+import type {
+  AccountAuditLog,
+  AutomationOverview,
+  BounceMailbox,
+  BouncePollResult,
+  BulkCancelResult,
+  BusinessProfile,
+  CreateInvoiceVersionPayload,
+  DashboardSummary,
+  DeliverabilitySummary,
+  EmailBodySettings,
+  EmailJob,
+  ImapSecurityMode,
+  ImapTestResult,
+  ImportCommitResponse,
+  ImportUploadResponse,
+  ImportValidateResponse,
+  InvoiceOutputFormat,
+  InvoicePreview,
+  InvoiceTemplate,
+  ItemsRegionConfig,
+  OrderAmountsUpdatePayload,
+  OrderContactUpdatePayload,
+  OrderDetail,
+  OrderListItem,
+  ProviderPreset,
+  RateLimitItem,
+  ReconciliationReport,
+  RendererHealth,
+  SecurityMode,
+  SeedMailbox,
+  SeedProvider,
+  SendBatchResponse,
+  SmtpAccount,
+  SmtpAccountCsvImportResult,
+  SmtpAccountPayload,
+  SmtpSettings,
+  SmtpTestResult,
+  SuppressionEntry,
+  SuppressionPageData,
+  TemplateFieldMapping,
+  TemplateFont,
+  TemplatesPageData,
+  TemplateVersion,
+} from "./types";
+
+const BACKEND_UNREACHABLE_MSG = "Couldn't reach the server — is the backend running?";
+
+async function parseFailedResponse(res: Response): Promise<string> {
+  const ctype = res.headers.get("content-type") || "";
+  if (ctype.includes("application/json")) {
+    try {
+      const body = await res.json();
+      if (typeof body?.detail === "string" && body.detail.trim()) {
+        return body.detail;
+      }
+      if (Array.isArray(body?.detail) && body.detail[0]?.msg) {
+        return body.detail[0].msg;
+      }
+    } catch {
+      // fall through
+    }
+  } else {
+    try {
+      const text = await res.text();
+      if (
+        res.status >= 502 ||
+        (res.status === 500 &&
+          (!text.trim() ||
+            /ECONNREFUSED|Internal Server Error|connect ECONNREFUSED|proxy/i.test(text)))
+      ) {
+        return BACKEND_UNREACHABLE_MSG;
+      }
+    } catch {
+      // fall through
+    }
+  }
+  if (res.status >= 502) {
+    return BACKEND_UNREACHABLE_MSG;
+  }
+  return `Request failed (${res.status})`;
+}
+
+async function rawFetch(path: string, init?: RequestInit): Promise<Response> {
+  let res: Response;
+  try {
+    res = await fetch(path, {
+      ...init,
+      cache: "no-store",
+    });
+  } catch {
+    throw new Error(BACKEND_UNREACHABLE_MSG);
+  }
+  if (!res.ok) {
+    throw new Error(await parseFailedResponse(res));
+  }
+  return res;
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await rawFetch(path, init);
+  if (res.status === 204) {
+    return undefined as T;
+  }
+  return res.json() as Promise<T>;
+}
+
+export const api = {
+  recheckRendererHealth(): Promise<RendererHealth> {
+    return request<RendererHealth>("/api/health/renderer", { method: "POST" });
+  },
+
+  getDashboard(): Promise<DashboardSummary> {
+    return request<DashboardSummary>("/api/dashboard");
+  },
+
+  getSmtpSettings(): Promise<SmtpSettings> {
+    return request<SmtpSettings>("/api/settings/smtp");
+  },
+
+  getBusinessProfile(): Promise<BusinessProfile> {
+    return request<BusinessProfile>("/api/settings/business-profile");
+  },
+
+  saveBusinessProfile(payload: BusinessProfile): Promise<BusinessProfile> {
+    return request<BusinessProfile>("/api/settings/business-profile", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  },
+
+  saveSmtpSettings(payload: {
+    smtp_host: string;
+    smtp_port: number;
+    security_mode: SecurityMode;
+    username: string;
+    password?: string;
+    sender_name: string;
+    sender_email: string;
+  }): Promise<SmtpSettings> {
+    return request<SmtpSettings>("/api/settings/smtp", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  },
+
+  testSmtpConnection(payload?: {
+    smtp_host?: string;
+    smtp_port?: number;
+    security_mode?: SecurityMode;
+    username?: string;
+    password?: string;
+    sender_name?: string;
+    sender_email?: string;
+  }): Promise<SmtpTestResult> {
+    return request<SmtpTestResult>("/api/settings/smtp/test", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload || {}),
+    });
+  },
+
+  listSmtpProviders(): Promise<ProviderPreset[]> {
+    return request<ProviderPreset[]>("/api/smtp-accounts/providers");
+  },
+
+  listSmtpAccounts(): Promise<SmtpAccount[]> {
+    return request<SmtpAccount[]>("/api/smtp-accounts");
+  },
+
+  listSmtpAccountAuditLogs(): Promise<AccountAuditLog[]> {
+    return request<AccountAuditLog[]>("/api/smtp-accounts/audit-logs");
+  },
+
+  createSmtpAccount(payload: SmtpAccountPayload): Promise<SmtpAccount> {
+    return request<SmtpAccount>("/api/smtp-accounts", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  },
+
+  updateSmtpAccount(accountId: string, payload: SmtpAccountPayload): Promise<SmtpAccount> {
+    return request<SmtpAccount>(`/api/smtp-accounts/${accountId}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  },
+
+  deleteSmtpAccount(accountId: string): Promise<void> {
+    return request<void>(`/api/smtp-accounts/${accountId}`, {
+      method: "DELETE",
+    });
+  },
+
+  testSmtpAccount(
+    accountId: string,
+    payload?: Partial<SmtpAccountPayload>
+  ): Promise<SmtpTestResult> {
+    return request<SmtpTestResult>(`/api/smtp-accounts/${accountId}/test`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload || {}),
+    });
+  },
+
+  resumeSmtpAccount(accountId: string): Promise<SmtpAccount> {
+    return request<SmtpAccount>(`/api/smtp-accounts/${accountId}/resume`, {
+      method: "POST",
+    });
+  },
+
+  async uploadSmtpAccountsCsv(file: File): Promise<SmtpAccountCsvImportResult> {
+    const form = new FormData();
+    form.append("file", file);
+    return request<SmtpAccountCsvImportResult>("/api/smtp-accounts/import-csv", {
+      method: "POST",
+      body: form,
+    });
+  },
+
+  listOrders(filters?: {
+    status?: string;
+    search?: string;
+    date_from?: string;
+    date_to?: string;
+    smtp_account_id?: string;
+  }): Promise<OrderListItem[]> {
+    const params = new URLSearchParams();
+    if (filters?.status) params.set("status", filters.status);
+    if (filters?.search) params.set("search", filters.search);
+    if (filters?.date_from) params.set("date_from", filters.date_from);
+    if (filters?.date_to) params.set("date_to", filters.date_to);
+    if (filters?.smtp_account_id) params.set("smtp_account_id", filters.smtp_account_id);
+    const qs = params.toString();
+    return request<OrderListItem[]>(`/api/orders${qs ? `?${qs}` : ""}`);
+  },
+
+  buildOrdersExportUrl(filters?: {
+    status?: string;
+    search?: string;
+    date_from?: string;
+    date_to?: string;
+    smtp_account_id?: string;
+  }): string {
+    const params = new URLSearchParams();
+    if (filters?.status) params.set("status", filters.status);
+    if (filters?.search) params.set("search", filters.search);
+    if (filters?.date_from) params.set("date_from", filters.date_from);
+    if (filters?.date_to) params.set("date_to", filters.date_to);
+    if (filters?.smtp_account_id) params.set("smtp_account_id", filters.smtp_account_id);
+    const qs = params.toString();
+    return `/api/orders/export.csv${qs ? `?${qs}` : ""}`;
+  },
+
+  bulkCancelOrders(orderIds: string[], reason: string): Promise<BulkCancelResult> {
+    return request<BulkCancelResult>("/api/orders/bulk-cancel", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ order_ids: orderIds, reason }),
+    });
+  },
+
+  updateOrderSmtpAccount(
+    orderId: string,
+    smtpAccountId: string,
+    reason?: string
+  ): Promise<OrderDetail> {
+    return request<OrderDetail>(`/api/orders/${orderId}/smtp-account`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ smtp_account_id: smtpAccountId, reason }),
+    });
+  },
+
+  getOrderDetail(orderId: string): Promise<OrderDetail> {
+    return request<OrderDetail>(`/api/orders/${orderId}`);
+  },
+
+  updateOrderContact(orderId: string, payload: OrderContactUpdatePayload): Promise<OrderDetail> {
+    return request<OrderDetail>(`/api/orders/${orderId}/contact`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  },
+
+  updateOrderAmounts(orderId: string, payload: OrderAmountsUpdatePayload): Promise<OrderDetail> {
+    return request<OrderDetail>(`/api/orders/${orderId}/amounts`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  },
+
+  createNewInvoiceVersion(
+    orderId: string,
+    payload?: CreateInvoiceVersionPayload
+  ): Promise<OrderDetail> {
+    return request<OrderDetail>(`/api/orders/${orderId}/new-invoice-version`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload || {}),
+    });
+  },
+
+  cancelOrder(orderId: string, reason: string): Promise<OrderDetail> {
+    return request<OrderDetail>(`/api/orders/${orderId}/cancel`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ reason }),
+    });
+  },
+
+  updateOrderRenderPreference(
+    orderId: string,
+    useActiveTemplate: boolean
+  ): Promise<OrderDetail> {
+    return request<OrderDetail>(`/api/orders/${orderId}/render-preference`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ use_active_template: useActiveTemplate }),
+    });
+  },
+
+  getInvoicePreview(orderId: string, useActive?: boolean): Promise<InvoicePreview> {
+    const qs = useActive === undefined ? "" : `?use_active=${useActive ? "true" : "false"}`;
+    return request<InvoicePreview>(`/api/orders/${orderId}/invoice-preview${qs}`);
+  },
+
+  regenerateInvoicePreview(orderId: string): Promise<InvoicePreview> {
+    return request<InvoicePreview>(`/api/orders/${orderId}/regenerate-preview`, {
+      method: "POST",
+    });
+  },
+
+  getEmailHistory(filters?: {
+    status?: string;
+    search?: string;
+    date_from?: string;
+    date_to?: string;
+    smtp_account_id?: string;
+    provider?: string;
+  }): Promise<EmailJob[]> {
+    const params = new URLSearchParams();
+    if (filters?.status) params.set("status", filters.status);
+    if (filters?.search) params.set("search", filters.search);
+    if (filters?.date_from) params.set("date_from", filters.date_from);
+    if (filters?.date_to) params.set("date_to", filters.date_to);
+    if (filters?.smtp_account_id) params.set("smtp_account_id", filters.smtp_account_id);
+    if (filters?.provider) params.set("provider", filters.provider);
+    const qs = params.toString();
+    return request<EmailJob[]>(`/api/emails/history${qs ? `?${qs}` : ""}`);
+  },
+
+  buildEmailHistoryExportUrl(filters?: {
+    status?: string;
+    search?: string;
+    date_from?: string;
+    date_to?: string;
+    smtp_account_id?: string;
+    provider?: string;
+  }): string {
+    const params = new URLSearchParams();
+    if (filters?.status) params.set("status", filters.status);
+    if (filters?.search) params.set("search", filters.search);
+    if (filters?.date_from) params.set("date_from", filters.date_from);
+    if (filters?.date_to) params.set("date_to", filters.date_to);
+    if (filters?.smtp_account_id) params.set("smtp_account_id", filters.smtp_account_id);
+    if (filters?.provider) params.set("provider", filters.provider);
+    const qs = params.toString();
+    return `/api/emails/history/export.csv${qs ? `?${qs}` : ""}`;
+  },
+
+  resendFromHistory(jobId: string): Promise<EmailJob> {
+    return request<EmailJob>(`/api/emails/${jobId}/resend`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    });
+  },
+
+  sendBatch(
+    idempotencyKey: string,
+    orderIds?: string[],
+    invoiceOutput?: InvoiceOutputFormat,
+    useActiveTemplate?: boolean
+  ): Promise<SendBatchResponse> {
+    return request<SendBatchResponse>("/api/emails/send-batch", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        idempotency_key: idempotencyKey,
+        order_ids: orderIds && orderIds.length > 0 ? orderIds : undefined,
+        invoice_output: invoiceOutput || undefined,
+        use_active_template: useActiveTemplate,
+      }),
+    });
+  },
+
+  sendTestEmail(recipient?: string, smtpAccountId?: string): Promise<EmailJob> {
+    return request<EmailJob>("/api/emails/send-test", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        recipient: recipient || undefined,
+        smtp_account_id: smtpAccountId || undefined,
+      }),
+    });
+  },
+
+  async uploadCsv(
+    file: File,
+    options?: {
+      smtpAccountId?: string;
+      templateVersionId?: string | null;
+      outputFormat?: string | null;
+      pinTemplate?: boolean;
+    }
+  ): Promise<ImportUploadResponse> {
+    const form = new FormData();
+    form.append("file", file);
+    if (options?.smtpAccountId) form.append("smtp_account_id", options.smtpAccountId);
+    if (options?.pinTemplate) form.append("pin_template", "true");
+    if (options?.templateVersionId) form.append("template_version_id", options.templateVersionId);
+    if (options?.outputFormat) form.append("output_format", options.outputFormat);
+    return request<ImportUploadResponse>("/api/imports/upload", {
+      method: "POST",
+      body: form,
+    });
+  },
+
+  updateImportBatchSmtpAccount(batchId: string, smtpAccountId: string): Promise<ImportCommitResponse> {
+    return request<ImportCommitResponse>(`/api/imports/${batchId}/smtp-account`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ smtp_account_id: smtpAccountId }),
+    });
+  },
+
+  updateImportBatchTemplate(
+    batchId: string,
+    templateVersionId: string | null,
+    outputFormat: string | null
+  ): Promise<ImportCommitResponse> {
+    return request<ImportCommitResponse>(`/api/imports/${batchId}/template`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        template_version_id: templateVersionId || null,
+        output_format: outputFormat || null,
+      }),
+    });
+  },
+
+  validateImport(
+    batchId: string,
+    columnMapping: Record<string, string | null>
+  ): Promise<ImportValidateResponse> {
+    return request<ImportValidateResponse>(`/api/imports/${batchId}/validate`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ column_mapping: columnMapping }),
+    });
+  },
+
+  commitImport(
+    batchId: string,
+    options?: {
+      smtpAccountId?: string;
+      templateVersionId?: string | null;
+      outputFormat?: string | null;
+      pinTemplate?: boolean;
+    }
+  ): Promise<ImportCommitResponse> {
+    return request<ImportCommitResponse>(`/api/imports/${batchId}/commit`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        smtp_account_id: options?.smtpAccountId || undefined,
+        template_version_id: options?.templateVersionId ?? undefined,
+        output_format: options?.outputFormat ?? undefined,
+        pin_template: options?.pinTemplate ?? undefined,
+      }),
+    });
+  },
+
+  getDeliverabilitySummary(): Promise<DeliverabilitySummary> {
+    return request<DeliverabilitySummary>("/api/deliverability/summary");
+  },
+
+  runDeliverabilityChecks(payload: {
+    dkim_selector?: string;
+    run_live_auth?: boolean;
+    ip_override?: string;
+  }): Promise<DeliverabilitySummary> {
+    return request<DeliverabilitySummary>("/api/deliverability/run-checks", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  },
+
+  runInboxPlacementTest(waitSeconds = 20): Promise<DeliverabilitySummary> {
+    return request<DeliverabilitySummary>("/api/deliverability/inbox-test", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ wait_seconds: waitSeconds }),
+    });
+  },
+
+  addSeedMailbox(payload: {
+    provider: SeedProvider;
+    email_address: string;
+    imap_host: string;
+    imap_port: number;
+    security_mode: ImapSecurityMode;
+    username: string;
+    password: string;
+    spam_folder?: string;
+  }): Promise<SeedMailbox> {
+    return request<SeedMailbox>("/api/deliverability/seeds", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async deleteSeedMailbox(seedId: string): Promise<void> {
+    await rawFetch(`/api/deliverability/seeds/${seedId}`, {
+      method: "DELETE",
+    });
+  },
+
+  testSeedMailbox(seedId: string): Promise<ImapTestResult> {
+    return request<ImapTestResult>(`/api/deliverability/seeds/${seedId}/test`, {
+      method: "POST",
+    });
+  },
+
+  saveBounceMailbox(payload: {
+    email_address: string;
+    imap_host: string;
+    imap_port: number;
+    security_mode: ImapSecurityMode;
+    username: string;
+    password?: string;
+    folder: string;
+    use_verp: boolean;
+  }): Promise<BounceMailbox> {
+    return request<BounceMailbox>("/api/deliverability/bounce-mailbox", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  },
+
+  testBounceMailbox(): Promise<ImapTestResult> {
+    return request<ImapTestResult>("/api/deliverability/bounce-mailbox/test", {
+      method: "POST",
+    });
+  },
+
+  pollBouncesNow(): Promise<BouncePollResult> {
+    return request<BouncePollResult>("/api/deliverability/bounces/poll", {
+      method: "POST",
+    });
+  },
+
+  getAutomationOverview(): Promise<AutomationOverview> {
+    return request<AutomationOverview>("/api/automation/overview");
+  },
+
+  runAutomationSweep(): Promise<{ dispatched: number; marked_unknown: number; requeued: number }> {
+    return request("/api/automation/sweep", { method: "POST" });
+  },
+
+  retryDeadLetter(deadLetterId: string): Promise<{ job_id: string; state: string }> {
+    return request(`/api/automation/dead-letters/${deadLetterId}/retry`, { method: "POST" });
+  },
+
+  cancelDeadLetter(deadLetterId: string): Promise<{ job_id: string; state: string }> {
+    return request(`/api/automation/dead-letters/${deadLetterId}/cancel`, { method: "POST" });
+  },
+
+  resolveUnknownJob(
+    jobId: string,
+    decision: "MARK_ACCEPTED" | "RESEND"
+  ): Promise<{ job_id: string; state: string }> {
+    return request(`/api/automation/unknown/${jobId}/resolve`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ decision }),
+    });
+  },
+
+  saveRateLimit(payload: {
+    scope: "domain" | "connection";
+    key: string;
+    tokens_per_minute: number;
+    burst: number;
+  }): Promise<RateLimitItem> {
+    return request<RateLimitItem>("/api/automation/rate-limits", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  },
+
+  getSuppressions(): Promise<SuppressionPageData> {
+    return request<SuppressionPageData>("/api/automation/suppressions");
+  },
+
+  addSuppression(payload: {
+    address: string;
+    reason: "manual" | "complaint" | "bounce";
+    detail?: string;
+  }): Promise<SuppressionEntry> {
+    return request<SuppressionEntry>("/api/automation/suppressions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async removeSuppression(suppressionId: string): Promise<void> {
+    await rawFetch(`/api/automation/suppressions/${suppressionId}`, {
+      method: "DELETE",
+    });
+  },
+
+  getReconciliationReports(): Promise<ReconciliationReport[]> {
+    return request<ReconciliationReport[]>("/api/automation/reconciliation");
+  },
+
+  runReconciliationNow(): Promise<ReconciliationReport> {
+    return request<ReconciliationReport>("/api/automation/reconcile", { method: "POST" });
+  },
+
+  getTemplates(): Promise<TemplatesPageData> {
+    return request<TemplatesPageData>("/api/templates");
+  },
+
+  async createTemplate(form: {
+    name: string;
+    description?: string;
+    output_format?: InvoiceOutputFormat;
+    file: File;
+  }): Promise<InvoiceTemplate> {
+    const body = new FormData();
+    body.append("name", form.name);
+    body.append("description", form.description || "");
+    if (form.output_format) body.append("output_format", form.output_format);
+    body.append("file", form.file);
+    return request<InvoiceTemplate>("/api/templates", { method: "POST", body });
+  },
+
+  saveTemplateVersion(
+    templateId: string,
+    payload: {
+      items_region: ItemsRegionConfig;
+      field_mappings: TemplateFieldMapping[];
+      output_format?: InvoiceOutputFormat | null;
+      html_content?: string | null;
+    }
+  ): Promise<TemplateVersion> {
+    return request<TemplateVersion>(`/api/templates/${templateId}/versions`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async getTemplateHtml(versionId: string): Promise<string> {
+    const res = await rawFetch(`/api/templates/versions/${versionId}/html`);
+    return res.text();
+  },
+
+  saveEmailBodySettings(payload: {
+    default_invoice_output: InvoiceOutputFormat;
+    custom_email_subject?: string | null;
+    custom_email_html?: string | null;
+    embed_invoice_image: boolean;
+  }): Promise<EmailBodySettings> {
+    return request<EmailBodySettings>("/api/templates/email-body", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async uploadEmailBodyHtml(file: File): Promise<EmailBodySettings> {
+    const body = new FormData();
+    body.append("file", file);
+    return request<EmailBodySettings>("/api/templates/email-body/upload", {
+      method: "POST",
+      body,
+    });
+  },
+
+  activateTemplate(templateId: string, versionId?: string): Promise<InvoiceTemplate> {
+    const qs = versionId ? `?version_id=${encodeURIComponent(versionId)}` : "";
+    return request<InvoiceTemplate>(`/api/templates/${templateId}/activate${qs}`, {
+      method: "POST",
+    });
+  },
+
+  deactivateTemplates(): Promise<{ status: string }> {
+    return request<{ status: string }>("/api/templates/deactivate", { method: "POST" });
+  },
+
+  async uploadTemplateFont(name: string, file: File): Promise<TemplateFont> {
+    const body = new FormData();
+    body.append("name", name);
+    body.append("file", file);
+    return request<TemplateFont>("/api/templates/fonts", { method: "POST", body });
+  },
+};

@@ -1,0 +1,128 @@
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: mailnexa-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-mailnexa}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-mailnexa_dev_password}
+      POSTGRES_DB: ${POSTGRES_DB:-mailnexa}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-mailnexa} -d ${POSTGRES_DB:-mailnexa}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    container_name: mailnexa-redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: mailnexa-backend
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-mailnexa}:${POSTGRES_PASSWORD:-mailnexa_dev_password}@db:5432/${POSTGRES_DB:-mailnexa}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      MAILNEXA_ENCRYPTION_KEY: ${MAILNEXA_ENCRYPTION_KEY:?Set MAILNEXA_ENCRYPTION_KEY in .env}
+      TEMP_INVOICE_DIR: /tmp/mailnexa_invoices
+      TEMPLATE_STORAGE_DIR: /data/templates
+      TEMP_FILE_MAX_AGE_SECONDS: ${TEMP_FILE_MAX_AGE_SECONDS:-3600}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
+    ports:
+      - "8000:8000"
+    volumes:
+      - template_assets:/data/templates
+    command: >
+      sh -c "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000"
+
+  worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: mailnexa-worker
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      backend:
+        condition: service_started
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-mailnexa}:${POSTGRES_PASSWORD:-mailnexa_dev_password}@db:5432/${POSTGRES_DB:-mailnexa}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      MAILNEXA_ENCRYPTION_KEY: ${MAILNEXA_ENCRYPTION_KEY:?Set MAILNEXA_ENCRYPTION_KEY in .env}
+      TEMP_INVOICE_DIR: /tmp/mailnexa_invoices
+      TEMPLATE_STORAGE_DIR: /data/templates
+      TEMP_FILE_MAX_AGE_SECONDS: ${TEMP_FILE_MAX_AGE_SECONDS:-3600}
+    volumes:
+      - template_assets:/data/templates
+    command: >
+      sh -c "celery -A app.modules.queue.celery_app:celery_app worker --loglevel=info --concurrency=2"
+
+  beat:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: mailnexa-beat
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      backend:
+        condition: service_started
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-mailnexa}:${POSTGRES_PASSWORD:-mailnexa_dev_password}@db:5432/${POSTGRES_DB:-mailnexa}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      MAILNEXA_ENCRYPTION_KEY: ${MAILNEXA_ENCRYPTION_KEY:?Set MAILNEXA_ENCRYPTION_KEY in .env}
+      TEMP_INVOICE_DIR: /tmp/mailnexa_invoices
+      TEMPLATE_STORAGE_DIR: /data/templates
+      TEMP_FILE_MAX_AGE_SECONDS: ${TEMP_FILE_MAX_AGE_SECONDS:-3600}
+    volumes:
+      - template_assets:/data/templates
+    command: >
+      sh -c "celery -A app.modules.queue.celery_app:celery_app beat --loglevel=info"
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        INTERNAL_API_URL: http://backend:8000
+    container_name: mailnexa-frontend
+    restart: unless-stopped
+    depends_on:
+      - backend
+    environment:
+      INTERNAL_API_URL: http://backend:8000
+    ports:
+      - "3000:3000"
+
+volumes:
+  postgres_data:
+  redis_data:
+  template_assets:

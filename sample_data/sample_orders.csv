@@ -1,0 +1,7 @@
+customer_name,customer_email,product_name,quantity,unit_price,address,currency,tax,discount,shipping,source_order_reference,order_date
+Alice Johnson,alice.johnson@example.com,Cloud Backup Pro (Annual),1,120.00,"42 Maple Street, Austin, TX 78701",USD,9.60,10.00,0.00,WEB-1001,2026-12-01
+Alice Johnson,alice.johnson@example.com,Priority Support Add-on,2,25.50,"42 Maple Street, Austin, TX 78701",USD,9.60,10.00,0.00,WEB-1001,2026-12-01
+Marcus Chen,marcus.chen@example.com,Ergonomic Mechanical Keyboard,1,149.99,"880 Market St, San Francisco, CA 94102",USD,12.00,0.00,15.00,WEB-1002,2026-12-02
+Priya Patel,priya.patel@example.com,Wireless Presenter Remote,3,34.00,"14 King William St, London EC4N 7AR",GBP,20.40,5.00,8.50,WEB-1003,2026-12-03
+Bad Email Row,not-an-email,USB-C Hub,1,29.99,"100 Main St",USD,0.00,0.00,0.00,WEB-1004,2026-12-04
+Bad Quantity Row,bob.smith@example.com,HDMI Cable,-2,12.00,"200 Oak Ave",USD,0.00,0.00,0.00,WEB-1005,2026-12-04

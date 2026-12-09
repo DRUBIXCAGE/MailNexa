@@ -1,0 +1,680 @@
+from __future__ import annotations
+
+import random
+import socket
+import uuid
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session, joinedload
+
+from app.core.config import get_app_settings
+from app.core.crypto import CryptoConfigurationError, SecretDecryptionError
+from app.core.database import SessionLocal
+from app.models.deliverability import BounceMailbox
+from app.models.email_job import EmailJob
+from app.models.import_batch import ImportBatch
+from app.models.reliability import DeadLetter, JobIdempotency
+from app.models.settings import Settings
+from app.models.smtp_account import SmtpAccount
+from app.models.templates import TemplateFont
+from app.modules.queue.outbox import enqueue_outbox_event
+from app.modules.queue.rate_limiter import acquire_send_tokens
+from app.modules.queue.suppression import add_suppression, is_suppressed
+from app.modules.templates.html_engine import (
+    TemplateRenderError,
+    business_profile_from_settings,
+    render_pdf_first_page_png,
+)
+from app.modules.templates.renderer import render_invoice_pdf_to_temp_for_order, resolve_render_target
+from app.services.invoice_pdf_service import cleanup_job_temp_dir
+from app.services.order_service import record_order_audit
+from app.services.send_service import load_smtp_config
+from app.services.smtp_account_service import (
+    acquire_account_send_slot,
+    load_smtp_config_for_account,
+    pause_account_on_smtp_error,
+)
+from app.services.smtp_service import build_invoice_email_message, send_email_via_smtp
+
+PERMANENT_REJECT_CODES = {550, 551, 553, 554}
+
+
+def claim_job_idempotency(db: Session, job_id: uuid.UUID, purpose: str) -> bool:
+    """Return True if this (job_id, purpose) is claimed for the first time, False if replayed."""
+    try:
+        with db.begin_nested():
+            db.add(JobIdempotency(job_id=job_id, purpose=purpose))
+            db.flush()
+        return True
+    except IntegrityError:
+        return False
+
+
+def compute_backoff_seconds(attempt_number: int) -> float:
+    base = min(300.0, 15.0 * (2 ** max(0, attempt_number - 1)))
+    jitter = random.uniform(1.0, 10.0)
+    return round(base + jitter, 2)
+
+
+def is_permanent_smtp_error(smtp_code: int | None, state: str, error_detail: str | None) -> bool:
+    if smtp_code is not None and 500 <= smtp_code < 600:
+        return True
+    if state == "REJECTED" and smtp_code is None:
+        return True
+    low = (error_detail or "").lower()
+    if any(tok in low for tok in ("user unknown", "no such user", "invalid address", "550 ", "553 ")):
+        return True
+    return False
+
+
+def _upsert_dead_letter(db: Session, job: EmailJob, error_text: str) -> None:
+    existing = db.execute(select(DeadLetter).where(DeadLetter.job_id == job.id)).scalar_one_or_none()
+    if existing is None:
+        db.add(
+            DeadLetter(
+                job_id=job.id,
+                last_error=error_text[:2000],
+                attempts=job.attempt_count,
+                resolution=None,
+                resolved_at=None,
+            )
+        )
+    else:
+        existing.last_error = error_text[:2000]
+        existing.attempts = job.attempt_count
+        existing.resolution = None
+        existing.resolved_at = None
+
+
+def _get_active_template_version(db: Session) -> TemplateVersion | None:
+    tpl = db.execute(
+        select(InvoiceTemplate).where(InvoiceTemplate.is_active.is_(True))
+    ).scalar_one_or_none()
+    if tpl is None or tpl.active_version_id is None:
+        return None
+    return (
+        db.execute(
+            select(TemplateVersion)
+            .options(joinedload(TemplateVersion.field_mappings))
+            .where(TemplateVersion.id == tpl.active_version_id)
+        )
+        .unique()
+        .scalar_one_or_none()
+    )
+
+
+def execute_email_job(
+    job_id: uuid.UUID,
+    *,
+    purpose: str = "send_attempt_1",
+    worker_id: str | None = None,
+    session_factory=None,
+) -> dict:
+    """Execute one email job safely with idempotency, suppression, rate limiting, leases, and retries."""
+    app_settings = get_app_settings()
+    base_temp_dir = app_settings.temp_invoice_path
+    resolved_worker = worker_id or f"{socket.gethostname()}-{uuid.uuid4().hex[:6]}"
+    make_session = session_factory or SessionLocal
+    job_dir: Path | None = None
+
+    with make_session() as db:
+        # 1. Idempotency claim: UNIQUE per (job_id, purpose)
+        job = (
+            db.execute(
+                select(EmailJob)
+                .options(
+                    joinedload(EmailJob.batch),
+                    joinedload(EmailJob.order).joinedload(EmailJob.order.property.mapper.class_.customer),  # type: ignore[attr-defined]
+                    joinedload(EmailJob.order).joinedload(EmailJob.order.property.mapper.class_.items),  # type: ignore[attr-defined]
+                    joinedload(EmailJob.invoice),
+                )
+                .where(EmailJob.id == job_id)
+                .with_for_update()
+            )
+            .unique()
+            .scalar_one_or_none()
+        )
+        if job is None:
+            return {"status": "missing"}
+
+        if job.state in ("ACCEPTED", "SUPPRESSED", "CANCELLED", "UNKNOWN"):
+            return {"status": "terminal_skip", "state": job.state}
+
+        if not claim_job_idempotency(db, job.id, purpose):
+            return {"status": "duplicate_skipped", "purpose": purpose}
+
+        # 2. Automatic suppression check
+        sup = is_suppressed(db, job.recipient)
+        if sup is not None:
+            now = datetime.now(timezone.utc)
+            job.state = "SUPPRESSED"
+            job.error_detail = f"Suppressed ({sup.reason}): {sup.detail or 'Recipient on suppression list.'}"
+            job.completed_at = now
+            job.lease_owner = None
+            job.lease_until = None
+            if job.invoice is not None:
+                job.invoice.send_status = "SUPPRESSED"
+            if job.order is not None:
+                job.order.status = "SUPPRESSED"
+            db.commit()
+            return {"status": "suppressed"}
+
+        # 3. Per-account hard caps (per_minute_limit & daily_limit) + domain alignment + cooling/pause
+        account_id = job.smtp_account_id or (job.order.smtp_account_id if job.order else None)
+        assigned_account: SmtpAccount | None = None
+        if account_id is not None:
+            assigned_account = db.execute(
+                select(SmtpAccount).where(SmtpAccount.id == account_id)
+            ).scalar_one_or_none()
+            if assigned_account is None:
+                job.state = "FAILED"
+                job.error_detail = "Assigned SMTP account no longer exists. Cannot rotate to another account."
+                job.completed_at = datetime.now(timezone.utc)
+                if job.invoice is not None:
+                    job.invoice.send_status = "FAILED"
+                if job.order is not None:
+                    job.order.status = "FAILED"
+                _upsert_dead_letter(db, job, job.error_detail)
+                db.commit()
+                return {"status": "failed", "error": job.error_detail}
+
+            # Verify strict sender domain alignment with import batch's assigned account
+            if job.order and job.order.import_batch_id is not None:
+                imp_batch = db.execute(
+                    select(ImportBatch).where(ImportBatch.id == job.order.import_batch_id)
+                ).scalar_one_or_none()
+                if imp_batch and imp_batch.smtp_account_id:
+                    batch_acct = db.execute(
+                        select(SmtpAccount).where(SmtpAccount.id == imp_batch.smtp_account_id)
+                    ).scalar_one_or_none()
+                    if batch_acct and batch_acct.sender_domain != assigned_account.sender_domain:
+                        job.state = "FAILED"
+                        job.error_detail = (
+                            f"Blocked: SMTP sender domain '{assigned_account.sender_domain}' does not match "
+                            f"import batch domain '{batch_acct.sender_domain}'."
+                        )
+                        job.completed_at = datetime.now(timezone.utc)
+                        if job.invoice is not None:
+                            job.invoice.send_status = "FAILED"
+                        if job.order is not None:
+                            job.order.status = "FAILED"
+                        _upsert_dead_letter(db, job, job.error_detail)
+                        db.commit()
+                        return {"status": "domain_mismatch", "error": job.error_detail}
+
+            acct_allowed, acct_wait, acct_reason = acquire_account_send_slot(db, account_id)
+            if not acct_allowed:
+                delay_s = max(60.0, acct_wait) if (acct_reason or "").startswith("PAUSED:") else max(2.0, acct_wait)
+                next_time = datetime.now(timezone.utc) + timedelta(seconds=delay_s)
+                cool_purpose = f"{purpose}_cool_{uuid.uuid4().hex[:6]}"
+                job.state = "QUEUED"
+                job.next_attempt_at = next_time
+                job.error_detail = acct_reason
+                if job.invoice is not None:
+                    job.invoice.send_status = "QUEUED"
+                enqueue_outbox_event(
+                    db,
+                    aggregate="email_job",
+                    aggregate_id=str(job.id),
+                    event_type="send_invoice",
+                    idempotency_key=cool_purpose,
+                    payload={
+                        "job_id": str(job.id),
+                        "purpose": cool_purpose,
+                        "countdown": delay_s,
+                        "dispatch_after": next_time.isoformat(),
+                    },
+                )
+                db.commit()
+                return {
+                    "status": "paused" if (acct_reason or "").startswith("PAUSED:") else "cooling",
+                    "countdown": delay_s,
+                    "reason": acct_reason,
+                }
+
+        # 3b. Token-bucket pacing (recipient domain + connection)
+        allowed, wait_seconds = acquire_send_tokens(db, job.recipient)
+        if not allowed:
+            next_time = datetime.now(timezone.utc) + timedelta(seconds=wait_seconds)
+            pace_purpose = f"{purpose}_paced_{uuid.uuid4().hex[:6]}"
+            job.state = "QUEUED"
+            job.next_attempt_at = next_time
+            enqueue_outbox_event(
+                db,
+                aggregate="email_job",
+                aggregate_id=str(job.id),
+                event_type="send_invoice",
+                idempotency_key=pace_purpose,
+                payload={
+                    "job_id": str(job.id),
+                    "purpose": pace_purpose,
+                    "countdown": wait_seconds,
+                    "dispatch_after": next_time.isoformat(),
+                },
+            )
+            db.commit()
+            return {"status": "throttled", "countdown": wait_seconds}
+
+        # 4. Acquire worker lease
+        now = datetime.now(timezone.utc)
+        job.state = "SENDING"
+        job.attempt_count += 1
+        job.started_at = now
+        job.next_attempt_at = None
+        job.lease_owner = resolved_worker
+        job.lease_until = now + timedelta(seconds=app_settings.worker_lease_seconds)
+        if not job.envelope_token:
+            job.envelope_token = f"mn-{uuid.uuid4().hex[:16]}"
+        if job.invoice is not None:
+            job.invoice.send_status = "SENDING"
+        db.commit()
+
+        try:
+            cfg = (
+                load_smtp_config_for_account(db, assigned_account)
+                if assigned_account is not None
+                else load_smtp_config(db)
+            )
+            if job.order is None or job.invoice is None:
+                raise RuntimeError("Email job is missing order or invoice reference.")
+
+            # Render PDF using identical active-vs-recorded resolution path as preview
+            settings_row = db.execute(select(Settings)).scalar_one_or_none()
+            default_output = (
+                settings_row.default_invoice_output
+                if settings_row and settings_row.default_invoice_output
+                else app_settings.invoice_output
+            )
+            batch_output_override = job.batch.invoice_output_override if job.batch else None
+            batch_use_active = job.batch.use_active_template if job.batch else None
+            custom_fonts = {
+                f.family_key: Path(f.storage_path)
+                for f in db.execute(select(TemplateFont)).scalars()
+                if Path(f.storage_path).exists()
+            }
+            target = resolve_render_target(
+                db,
+                job.invoice,
+                use_active_template=batch_use_active,
+                output_format_override=batch_output_override,
+            )
+            biz_profile = business_profile_from_settings(settings_row)
+            job_dir, pdf_path, pdf_bytes, tpl_ver_id, resolved_output = render_invoice_pdf_to_temp_for_order(
+                job.order,
+                job.invoice,
+                version=target.version,
+                sender_name=cfg.sender_name,
+                sender_email=cfg.sender_email,
+                base_temp_dir=base_temp_dir,
+                job_id=str(job.id),
+                business_profile=biz_profile,
+                output_format_override=target.output_format,
+                default_output_format=default_output,
+                custom_fonts=custom_fonts,
+            )
+            job.template_version_id = uuid.UUID(tpl_ver_id) if tpl_ver_id else None
+            job.template_label = target.template_label
+            job.output_format = resolved_output
+            job.invoice.template_version_id = uuid.UUID(tpl_ver_id) if tpl_ver_id else None
+            job.invoice.output_format = resolved_output
+            job.invoice.generation_status = "GENERATED"
+            record_order_audit(
+                db,
+                order_id=job.order.id,
+                action="INVOICE_RENDERED_FOR_SEND",
+                field_name="template_and_format",
+                old_value=f"{target.recorded_template_label} [{target.recorded_output_format}]",
+                new_value=f"{target.template_label} [{resolved_output}]",
+                reason="Used active template & format" if target.uses_active_template else "Used order recorded template & format",
+            )
+
+            inline_png = None
+            if settings_row and settings_row.embed_invoice_image:
+                inline_png = render_pdf_first_page_png(pdf_bytes, dpi=150)
+
+            envelope_from: str | None = None
+            bounce_cfg = db.execute(select(BounceMailbox)).scalar_one_or_none()
+            if bounce_cfg and bounce_cfg.use_verp and "@" in bounce_cfg.email_address:
+                local, _, dom = bounce_cfg.email_address.strip().partition("@")
+                if local and dom:
+                    envelope_from = f"{local}+{job.envelope_token}@{dom}"
+
+            msg, message_id = build_invoice_email_message(
+                order=job.order,
+                invoice=job.invoice,
+                sender_name=cfg.sender_name,
+                sender_email=cfg.sender_email,
+                pdf_path=pdf_path,
+                envelope_token=job.envelope_token,
+                custom_subject=settings_row.custom_email_subject if settings_row else None,
+                custom_html=settings_row.custom_email_html if settings_row else None,
+                inline_image_png=inline_png,
+                business_profile=biz_profile,
+            )
+
+            # Mark SMTP hand-off boundary & extend lease before network send
+            handoff_time = datetime.now(timezone.utc)
+            job.smtp_handoff_started_at = handoff_time
+            job.lease_until = handoff_time + timedelta(seconds=app_settings.worker_lease_seconds)
+            db.commit()
+
+            result = send_email_via_smtp(cfg, msg, message_id, envelope_from=envelope_from)
+            done_at = datetime.now(timezone.utc)
+
+            job.smtp_code = result.smtp_code
+            job.smtp_response = result.smtp_response
+            job.message_id = result.message_id
+            job.error_detail = result.error_detail
+            job.lease_owner = None
+            job.lease_until = None
+
+            if result.state == "ACCEPTED":
+                job.state = "ACCEPTED"
+                job.completed_at = done_at
+                job.invoice.send_status = "ACCEPTED"
+                job.invoice.last_sent_at = done_at
+                job.order.status = "SENT"
+                db.commit()
+                return {"status": "accepted"}
+
+            if account_id is not None:
+                paused, pause_mode = pause_account_on_smtp_error(
+                    db,
+                    account_id,
+                    smtp_code=result.smtp_code,
+                    smtp_response=result.smtp_response,
+                    error_detail=result.error_detail,
+                )
+                if paused:
+                    job.error_detail = (
+                        f"{result.error_detail or result.smtp_response or 'SMTP error'} "
+                        f"(Account set to {pause_mode})"
+                    )
+
+            permanent = is_permanent_smtp_error(result.smtp_code, result.state, result.error_detail)
+            if permanent:
+                job.state = "REJECTED" if result.state == "REJECTED" else "FAILED"
+                job.completed_at = done_at
+                job.invoice.send_status = job.state
+                job.order.status = "FAILED"
+                _upsert_dead_letter(db, job, result.error_detail or result.smtp_response or "Permanent SMTP rejection")
+                if result.smtp_code in PERMANENT_REJECT_CODES:
+                    add_suppression(
+                        db,
+                        address=job.recipient,
+                        reason="bounce",
+                        actor="system",
+                        detail=f"Auto-suppressed on permanent SMTP {result.smtp_code}: {result.smtp_response or ''}",
+                    )
+                db.commit()
+                return {"status": "dead_letter", "state": job.state}
+
+            # Transient error -> retry with exponential backoff + jitter if attempts remain
+            return _handle_transient_failure(
+                db,
+                job,
+                result.error_detail or result.smtp_response or "Transient SMTP error",
+            )
+
+        except (TemplateRenderError, CryptoConfigurationError, SecretDecryptionError) as exc:
+            # Rendering and configuration errors must fail immediately without fallback or blind retries
+            job.state = "FAILED"
+            job.error_detail = str(exc)
+            job.completed_at = datetime.now(timezone.utc)
+            job.lease_owner = None
+            job.lease_until = None
+            if job.invoice is not None:
+                job.invoice.send_status = "FAILED"
+                if isinstance(exc, TemplateRenderError):
+                    job.invoice.generation_status = "FAILED"
+            if job.order is not None:
+                job.order.status = "FAILED"
+                if isinstance(exc, TemplateRenderError):
+                    record_order_audit(
+                        db,
+                        order_id=job.order.id,
+                        action="INVOICE_RENDER_FAILED",
+                        field_name="template_and_format",
+                        old_value=None,
+                        new_value="FAILED",
+                        reason=str(exc),
+                    )
+            _upsert_dead_letter(db, job, str(exc))
+            db.commit()
+            return {"status": "dead_letter", "error": str(exc)}
+        except Exception as exc:
+            return _handle_transient_failure(db, job, str(exc))
+        finally:
+            cleanup_job_temp_dir(job_dir)
+
+
+def _handle_transient_failure(db: Session, job: EmailJob, error_text: str) -> dict:
+    now = datetime.now(timezone.utc)
+    job.error_detail = error_text
+    job.lease_owner = None
+    job.lease_until = None
+    job.smtp_handoff_started_at = None
+
+    if job.attempt_count < job.max_attempts:
+        delay = compute_backoff_seconds(job.attempt_count)
+        next_at = now + timedelta(seconds=delay)
+        next_purpose = f"send_attempt_{job.attempt_count + 1}_{uuid.uuid4().hex[:6]}"
+        job.state = "RETRYING"
+        job.next_attempt_at = next_at
+        if job.invoice is not None:
+            job.invoice.send_status = "RETRYING"
+        enqueue_outbox_event(
+            db,
+            aggregate="email_job",
+            aggregate_id=str(job.id),
+            event_type="send_invoice",
+            idempotency_key=next_purpose,
+            payload={
+                "job_id": str(job.id),
+                "purpose": next_purpose,
+                "countdown": delay,
+            },
+        )
+        db.commit()
+        return {"status": "retrying", "countdown": delay, "attempt": job.attempt_count}
+
+    job.state = "FAILED"
+    job.completed_at = now
+    if job.invoice is not None:
+        job.invoice.send_status = "FAILED"
+    if job.order is not None:
+        job.order.status = "FAILED"
+    _upsert_dead_letter(db, job, error_text)
+    db.commit()
+    return {"status": "dead_letter", "attempt": job.attempt_count}
+
+
+def sweep_expired_leases(db: Session) -> dict:
+    """Detect crashed workers whose lease expired.
+
+    - If SMTP hand-off had started: mark UNKNOWN and NEVER auto-resend.
+    - If SMTP hand-off had NOT started: safely re-queue via outbox.
+    """
+    now = datetime.now(timezone.utc)
+    expired = list(
+        db.execute(
+            select(EmailJob)
+            .options(joinedload(EmailJob.invoice), joinedload(EmailJob.order))
+            .where(
+                EmailJob.state == "SENDING",
+                EmailJob.lease_until.is_not(None),
+                EmailJob.lease_until < now,
+            )
+            .with_for_update()
+        )
+        .unique()
+        .scalars()
+    )
+
+    marked_unknown = 0
+    requeued = 0
+
+    for job in expired:
+        job.lease_owner = None
+        job.lease_until = None
+        if job.smtp_handoff_started_at is not None:
+            job.state = "UNKNOWN"
+            job.error_detail = (
+                "Worker lease expired after SMTP hand-off began; delivery outcome is uncertain. "
+                "Manual review required — MailNexa will not auto-resend."
+            )
+            if job.invoice is not None:
+                job.invoice.send_status = "UNKNOWN"
+            if job.order is not None:
+                job.order.status = "UNKNOWN"
+            marked_unknown += 1
+        else:
+            recovery_purpose = f"lease_recover_{uuid.uuid4().hex[:8]}"
+            job.state = "QUEUED"
+            if job.invoice is not None:
+                job.invoice.send_status = "QUEUED"
+            enqueue_outbox_event(
+                db,
+                aggregate="email_job",
+                aggregate_id=str(job.id),
+                event_type="send_invoice",
+                idempotency_key=recovery_purpose,
+                payload={"job_id": str(job.id), "purpose": recovery_purpose},
+            )
+            requeued += 1
+
+    if expired:
+        db.commit()
+
+    return {"marked_unknown": marked_unknown, "requeued": requeued}
+
+
+def retry_dead_letter(db: Session, dead_letter_id: uuid.UUID) -> EmailJob:
+    dl = db.execute(select(DeadLetter).where(DeadLetter.id == dead_letter_id)).scalar_one_or_none()
+    if dl is None:
+        raise ValueError("Dead-letter entry not found.")
+
+    job = (
+        db.execute(
+            select(EmailJob)
+            .options(joinedload(EmailJob.invoice), joinedload(EmailJob.order))
+            .where(EmailJob.id == dl.job_id)
+            .with_for_update()
+        )
+        .unique()
+        .scalar_one_or_none()
+    )
+    if job is None:
+        raise ValueError("Associated email job not found.")
+
+    now = datetime.now(timezone.utc)
+    dl.resolution = "RETRIED"
+    dl.resolved_at = now
+
+    purpose = f"manual_retry_{uuid.uuid4().hex[:8]}"
+    job.state = "QUEUED"
+    job.attempt_count = 0
+    job.error_detail = None
+    job.next_attempt_at = None
+    job.completed_at = None
+    job.smtp_handoff_started_at = None
+    job.lease_owner = None
+    job.lease_until = None
+    if job.invoice is not None:
+        job.invoice.send_status = "QUEUED"
+    if job.order is not None:
+        job.order.status = "QUEUED"
+
+    enqueue_outbox_event(
+        db,
+        aggregate="email_job",
+        aggregate_id=str(job.id),
+        event_type="send_invoice",
+        idempotency_key=purpose,
+        payload={"job_id": str(job.id), "purpose": purpose},
+    )
+    db.commit()
+    return job
+
+
+def cancel_dead_letter(db: Session, dead_letter_id: uuid.UUID) -> EmailJob:
+    dl = db.execute(select(DeadLetter).where(DeadLetter.id == dead_letter_id)).scalar_one_or_none()
+    if dl is None:
+        raise ValueError("Dead-letter entry not found.")
+
+    job = (
+        db.execute(
+            select(EmailJob)
+            .options(joinedload(EmailJob.invoice), joinedload(EmailJob.order))
+            .where(EmailJob.id == dl.job_id)
+            .with_for_update()
+        )
+        .unique()
+        .scalar_one_or_none()
+    )
+    if job is None:
+        raise ValueError("Associated email job not found.")
+
+    now = datetime.now(timezone.utc)
+    dl.resolution = "CANCELLED"
+    dl.resolved_at = now
+    job.state = "CANCELLED"
+    job.completed_at = now
+    if job.invoice is not None:
+        job.invoice.send_status = "CANCELLED"
+    if job.order is not None:
+        job.order.status = "CANCELLED"
+    db.commit()
+    return job
+
+
+def resolve_unknown_job(db: Session, job_id: uuid.UUID, decision: str) -> EmailJob:
+    job = (
+        db.execute(
+            select(EmailJob)
+            .options(joinedload(EmailJob.invoice), joinedload(EmailJob.order))
+            .where(EmailJob.id == job_id)
+            .with_for_update()
+        )
+        .unique()
+        .scalar_one_or_none()
+    )
+    if job is None or job.state != "UNKNOWN":
+        raise ValueError("Email job is not in UNKNOWN state.")
+
+    now = datetime.now(timezone.utc)
+    if decision == "MARK_ACCEPTED":
+        job.state = "ACCEPTED"
+        job.completed_at = now
+        job.error_detail = "Manually confirmed as accepted after uncertain submission."
+        if job.invoice is not None:
+            job.invoice.send_status = "ACCEPTED"
+            job.invoice.last_sent_at = now
+        if job.order is not None:
+            job.order.status = "SENT"
+    elif decision == "RESEND":
+        purpose = f"manual_unknown_resend_{uuid.uuid4().hex[:8]}"
+        job.state = "QUEUED"
+        job.attempt_count = 0
+        job.error_detail = None
+        job.smtp_handoff_started_at = None
+        if job.invoice is not None:
+            job.invoice.send_status = "QUEUED"
+        if job.order is not None:
+            job.order.status = "QUEUED"
+        enqueue_outbox_event(
+            db,
+            aggregate="email_job",
+            aggregate_id=str(job.id),
+            event_type="send_invoice",
+            idempotency_key=purpose,
+            payload={"job_id": str(job.id), "purpose": purpose},
+        )
+    else:
+        raise ValueError("Decision must be MARK_ACCEPTED or RESEND.")
+
+    db.commit()
+    return job

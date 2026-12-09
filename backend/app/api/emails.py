@@ -1,0 +1,303 @@
+from __future__ import annotations
+
+import csv
+import io
+import uuid
+from datetime import date, datetime, time, timezone
+
+from fastapi import APIRouter, Depends, HTTPException, Response, status
+from sqlalchemy import or_, select
+from sqlalchemy.orm import Session, joinedload
+
+from app.core.crypto import CryptoConfigurationError, SecretDecryptionError
+from app.core.database import get_db
+from app.models.email_job import EmailJob
+from app.models.order import Order
+from app.models.smtp_account import SmtpAccount
+from app.schemas.emails import EmailJobOut, ResendHistoryIn, SendBatchIn, SendBatchOut, SendTestEmailIn
+from app.services.send_service import (
+    SmtpNotConfiguredError,
+    create_send_batch,
+    dispatch_batch_outbox,
+    resend_from_history,
+    send_test_email_to_self,
+)
+
+router = APIRouter(prefix="/api/emails", tags=["emails"])
+
+
+def _to_job_out(job: EmailJob) -> EmailJobOut:
+    acct = job.smtp_account
+    return EmailJobOut(
+        id=job.id,
+        batch_id=job.batch_id,
+        order_id=job.order_id,
+        order_number=job.order.order_number if job.order else None,
+        order_status=job.order.status if job.order else None,
+        invoice_number=job.invoice.invoice_number if job.invoice else None,
+        smtp_account_id=acct.id if acct else job.smtp_account_id,
+        smtp_account_name=acct.name if acct else None,
+        smtp_provider=acct.provider if acct else None,
+        sender_email=acct.sender_email if acct else None,
+        is_test_email=job.is_test_email,
+        recipient=job.recipient,
+        state=job.state,
+        smtp_code=job.smtp_code,
+        smtp_response=job.smtp_response,
+        message_id=job.message_id,
+        envelope_token=job.envelope_token,
+        template_version_id=job.template_version_id,
+        template_label=job.template_label,
+        output_format=job.output_format,
+        error_detail=job.error_detail,
+        bounce_type=job.bounce_type,
+        bounce_code=job.bounce_code,
+        bounce_detail=job.bounce_detail,
+        bounced_at=job.bounced_at,
+        queued_at=job.queued_at,
+        started_at=job.started_at,
+        completed_at=job.completed_at,
+    )
+
+
+def _query_filtered_history(
+    db: Session,
+    *,
+    status_filter: str | None = None,
+    search: str | None = None,
+    date_from: date | None = None,
+    date_to: date | None = None,
+    smtp_account_id: uuid.UUID | None = None,
+    provider: str | None = None,
+) -> list[EmailJob]:
+    stmt = (
+        select(EmailJob)
+        .outerjoin(Order, EmailJob.order_id == Order.id)
+        .outerjoin(SmtpAccount, EmailJob.smtp_account_id == SmtpAccount.id)
+        .options(joinedload(EmailJob.order), joinedload(EmailJob.invoice), joinedload(EmailJob.smtp_account))
+        .order_by(EmailJob.queued_at.desc())
+    )
+
+    if status_filter and status_filter.strip():
+        st = status_filter.strip().upper()
+        if st == "FAILED":
+            stmt = stmt.where(EmailJob.state.in_(("FAILED", "REJECTED")))
+        else:
+            stmt = stmt.where(EmailJob.state == st)
+
+    if search and search.strip():
+        pat = f"%{search.strip()}%"
+        stmt = stmt.where(or_(EmailJob.recipient.ilike(pat), Order.order_number.ilike(pat)))
+
+    if date_from is not None:
+        start_dt = datetime.combine(date_from, time.min, tzinfo=timezone.utc)
+        stmt = stmt.where(EmailJob.queued_at >= start_dt)
+
+    if date_to is not None:
+        end_dt = datetime.combine(date_to, time.max, tzinfo=timezone.utc)
+        stmt = stmt.where(EmailJob.queued_at <= end_dt)
+
+    if smtp_account_id is not None:
+        stmt = stmt.where(EmailJob.smtp_account_id == smtp_account_id)
+
+    if provider and provider.strip():
+        stmt = stmt.where(SmtpAccount.provider == provider.strip().lower())
+
+    return list(db.execute(stmt).unique().scalars())
+
+
+@router.get("/history", response_model=list[EmailJobOut])
+def get_email_history(
+    status_filter: str | None = None,
+    status: str | None = None,
+    search: str | None = None,
+    date_from: date | None = None,
+    date_to: date | None = None,
+    smtp_account_id: uuid.UUID | None = None,
+    provider: str | None = None,
+    db: Session = Depends(get_db),
+) -> list[EmailJobOut]:
+    jobs = _query_filtered_history(
+        db,
+        status_filter=status_filter or status,
+        search=search,
+        date_from=date_from,
+        date_to=date_to,
+        smtp_account_id=smtp_account_id,
+        provider=provider,
+    )
+    return [_to_job_out(job) for job in jobs]
+
+
+@router.get("/history/export.csv")
+def export_email_history_csv(
+    status_filter: str | None = None,
+    status: str | None = None,
+    search: str | None = None,
+    date_from: date | None = None,
+    date_to: date | None = None,
+    smtp_account_id: uuid.UUID | None = None,
+    provider: str | None = None,
+    db: Session = Depends(get_db),
+) -> Response:
+    jobs = _query_filtered_history(
+        db,
+        status_filter=status_filter or status,
+        search=search,
+        date_from=date_from,
+        date_to=date_to,
+        smtp_account_id=smtp_account_id,
+        provider=provider,
+    )
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(
+        [
+            "job_id",
+            "recipient",
+            "order_number",
+            "invoice_number",
+            "smtp_account",
+            "smtp_provider",
+            "sender_email",
+            "template_label",
+            "output_format",
+            "state",
+            "smtp_code",
+            "smtp_response",
+            "error_detail",
+            "bounce_type",
+            "bounce_code",
+            "timestamp",
+        ]
+    )
+    for j in jobs:
+        acct = j.smtp_account
+        ts = j.bounced_at or j.completed_at or j.started_at or j.queued_at
+        writer.writerow(
+            [
+                str(j.id),
+                j.recipient,
+                "Test email" if j.is_test_email else (j.order.order_number if j.order else ""),
+                j.invoice.invoice_number if j.invoice else "",
+                acct.name if acct else "",
+                acct.provider if acct else "",
+                acct.sender_email if acct else "",
+                j.template_label or "",
+                j.output_format or "",
+                j.state,
+                j.smtp_code if j.smtp_code is not None else "",
+                j.smtp_response or "",
+                j.error_detail or "",
+                j.bounce_type or "",
+                j.bounce_code or "",
+                ts.isoformat() if ts else "",
+            ]
+        )
+    return Response(
+        content=buf.getvalue(),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="mailnexa_email_history.csv"'},
+    )
+
+
+@router.post("/{job_id}/resend", response_model=EmailJobOut)
+def resend_email_history_item(
+    job_id: uuid.UUID,
+    payload: ResendHistoryIn | None = None,
+    db: Session = Depends(get_db),
+) -> EmailJobOut:
+    try:
+        new_job = resend_from_history(
+            db,
+            job_id=job_id,
+            idempotency_key=payload.idempotency_key if payload else None,
+        )
+    except (SmtpNotConfiguredError, CryptoConfigurationError, SecretDecryptionError, ValueError) as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    try:
+        dispatch_batch_outbox(db)
+    except Exception:
+        pass
+
+    refreshed = (
+        db.execute(
+            select(EmailJob)
+            .options(joinedload(EmailJob.order), joinedload(EmailJob.invoice), joinedload(EmailJob.smtp_account))
+            .where(EmailJob.id == new_job.id)
+        )
+        .unique()
+        .scalar_one()
+    )
+    return _to_job_out(refreshed)
+
+
+@router.post("/send-batch", response_model=SendBatchOut)
+def send_invoice_batch(
+    payload: SendBatchIn,
+    db: Session = Depends(get_db),
+) -> SendBatchOut:
+    try:
+        batch, already_submitted = create_send_batch(
+            db,
+            idempotency_key=payload.idempotency_key,
+            order_ids=payload.order_ids,
+            invoice_output_override=payload.invoice_output,
+            use_active_template=payload.use_active_template,
+        )
+    except SmtpNotConfiguredError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except (CryptoConfigurationError, SecretDecryptionError) as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    if not already_submitted:
+        try:
+            dispatch_batch_outbox(db)
+        except Exception:
+            pass
+
+    jobs = list(
+        db.execute(
+            select(EmailJob)
+            .options(joinedload(EmailJob.order), joinedload(EmailJob.invoice), joinedload(EmailJob.smtp_account))
+            .where(EmailJob.batch_id == batch.id)
+            .order_by(EmailJob.queued_at.asc())
+        )
+        .unique()
+        .scalars()
+    )
+
+    return SendBatchOut(
+        batch_id=batch.id,
+        idempotency_key=batch.idempotency_key,
+        already_submitted=already_submitted,
+        total_jobs=batch.total_jobs,
+        jobs=[_to_job_out(j) for j in jobs],
+    )
+
+
+@router.post("/send-test", response_model=EmailJobOut)
+def send_test_email(
+    payload: SendTestEmailIn | None = None,
+    db: Session = Depends(get_db),
+) -> EmailJobOut:
+    recipient = str(payload.recipient) if payload and payload.recipient else None
+    acct_id = payload.smtp_account_id if payload else None
+    try:
+        job = send_test_email_to_self(db, recipient_override=recipient, smtp_account_id=acct_id)
+    except (SmtpNotConfiguredError, CryptoConfigurationError, SecretDecryptionError, ValueError) as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    refreshed = (
+        db.execute(
+            select(EmailJob)
+            .options(joinedload(EmailJob.order), joinedload(EmailJob.invoice), joinedload(EmailJob.smtp_account))
+            .where(EmailJob.id == job.id)
+        )
+        .unique()
+        .scalar_one()
+    )
+    return _to_job_out(refreshed)

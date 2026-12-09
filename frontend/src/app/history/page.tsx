@@ -1,0 +1,411 @@
+"use client";
+
+import Link from "next/link";
+import { useCallback, useEffect, useState } from "react";
+import { StatusBadge } from "@/components/StatusBadge";
+import { TruncatedText } from "@/components/TruncatedText";
+import { api } from "@/lib/api";
+import { formatDateTime } from "@/lib/format";
+import type { EmailJob, ProviderPreset, SmtpAccount } from "@/lib/types";
+
+export default function EmailHistoryPage() {
+  const [jobs, setJobs] = useState<EmailJob[]>([]);
+  const [accounts, setAccounts] = useState<SmtpAccount[]>([]);
+  const [providers, setProviders] = useState<ProviderPreset[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [resendingId, setResendingId] = useState<string | null>(null);
+
+  // Active filters
+  const [statusFilter, setStatusFilter] = useState("");
+  const [search, setSearch] = useState("");
+  const [dateFrom, setDateFrom] = useState("");
+  const [dateTo, setDateTo] = useState("");
+  const [accountFilter, setAccountFilter] = useState("");
+  const [providerFilter, setProviderFilter] = useState("");
+
+  const activeFilters = {
+    status: statusFilter || undefined,
+    search: search.trim() || undefined,
+    date_from: dateFrom || undefined,
+    date_to: dateTo || undefined,
+    smtp_account_id: accountFilter || undefined,
+    provider: providerFilter || undefined,
+  };
+
+  const hasFilters = Boolean(
+    statusFilter || search.trim() || dateFrom || dateTo || accountFilter || providerFilter
+  );
+
+  const loadHistory = useCallback(async () => {
+    try {
+      const [data, accts, provs] = await Promise.all([
+        api.getEmailHistory(activeFilters),
+        api.listSmtpAccounts(),
+        api.listSmtpProviders(),
+      ]);
+      setJobs(data);
+      setAccounts(accts);
+      setProviders(provs);
+      setError(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to load email history.");
+    } finally {
+      setLoading(false);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [statusFilter, search, dateFrom, dateTo, accountFilter, providerFilter]);
+
+  useEffect(() => {
+    loadHistory();
+  }, [loadHistory]);
+
+  const hasActiveJobs = jobs.some((j) => j.state === "QUEUED" || j.state === "SENDING");
+
+  useEffect(() => {
+    if (!hasActiveJobs) return;
+    const id = setInterval(() => {
+      loadHistory();
+    }, 2000);
+    return () => clearInterval(id);
+  }, [hasActiveJobs, loadHistory]);
+
+  const handleClearFilters = () => {
+    setStatusFilter("");
+    setSearch("");
+    setDateFrom("");
+    setDateTo("");
+    setAccountFilter("");
+    setProviderFilter("");
+  };
+
+  const handleResend = async (job: EmailJob) => {
+    if (resendingId || job.is_test_email || job.order_status?.toUpperCase() === "CANCELLED") return;
+    setResendingId(job.id);
+    setError(null);
+    setNotice(null);
+    try {
+      const newJob = await api.resendFromHistory(job.id);
+      setNotice(
+        `Resent ${job.order_number || "order"} (${job.invoice_number || "invoice"}) through assigned SMTP -> new attempt state: ${newJob.state}.`
+      );
+      await loadHistory();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not resend invoice.");
+    } finally {
+      setResendingId(null);
+    }
+  };
+
+  const exportUrl = api.buildEmailHistoryExportUrl(activeFilters);
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <h1 className="text-2xl font-bold tracking-tight text-[var(--text-primary)]">
+            Email History
+          </h1>
+          <p className="mt-1 text-sm text-[var(--text-secondary)]">
+            Inspect real SMTP server responses, templates/formats used, filter delivery logs,
+            export CSV, and resend non-cancelled invoices.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap gap-2">
+          <a
+            href={exportUrl}
+            className="inline-flex min-h-[44px] items-center rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] px-4 py-2 text-sm font-medium text-[var(--text-primary)] no-underline hover:bg-[var(--bg-subtle)]"
+          >
+            Export CSV
+          </a>
+          <button
+            type="button"
+            onClick={loadHistory}
+            className="min-h-[44px] rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] px-4 py-2 text-sm font-medium text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]"
+          >
+            Refresh
+          </button>
+        </div>
+      </div>
+
+      {/* Filters bar */}
+      <section
+        aria-label="Filter email history"
+        className="space-y-3 rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-4"
+      >
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-6">
+          <div>
+            <label htmlFor="hist-status" className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
+              Status
+            </label>
+            <select
+              id="hist-status"
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+              className="mn-select text-sm"
+            >
+              <option value="">All statuses</option>
+              <option value="ACCEPTED">Accepted</option>
+              <option value="QUEUED">Queued</option>
+              <option value="SENDING">Sending</option>
+              <option value="RETRYING">Retrying</option>
+              <option value="BOUNCED">Bounced</option>
+              <option value="FAILED">Failed / Rejected</option>
+              <option value="SUPPRESSED">Suppressed</option>
+            </select>
+          </div>
+
+          <div>
+            <label htmlFor="hist-search" className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
+              Recipient / Order ID
+            </label>
+            <input
+              id="hist-search"
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="name@example.com"
+              className="mn-input text-sm"
+            />
+          </div>
+
+          <div>
+            <label htmlFor="hist-from" className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
+              From date
+            </label>
+            <input
+              id="hist-from"
+              type="date"
+              value={dateFrom}
+              onChange={(e) => setDateFrom(e.target.value)}
+              className="mn-input text-sm"
+            />
+          </div>
+
+          <div>
+            <label htmlFor="hist-to" className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
+              To date
+            </label>
+            <input
+              id="hist-to"
+              type="date"
+              value={dateTo}
+              onChange={(e) => setDateTo(e.target.value)}
+              className="mn-input text-sm"
+            />
+          </div>
+
+          <div>
+            <label htmlFor="hist-provider" className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
+              Provider
+            </label>
+            <select
+              id="hist-provider"
+              value={providerFilter}
+              onChange={(e) => setProviderFilter(e.target.value)}
+              className="mn-select text-sm"
+            >
+              <option value="">All providers</option>
+              {providers.map((p) => (
+                <option key={p.key} value={p.key}>
+                  {p.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label htmlFor="hist-account" className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
+              SMTP Account
+            </label>
+            <select
+              id="hist-account"
+              value={accountFilter}
+              onChange={(e) => setAccountFilter(e.target.value)}
+              className="mn-select text-sm"
+            >
+              <option value="">All accounts</option>
+              {accounts.map((a) => (
+                <option key={a.id} value={a.id}>
+                  {a.name} ({a.sender_domain})
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--text-secondary)]">
+          <span>
+            Showing <strong className="text-[var(--text-primary)]">{jobs.length}</strong> email attempt
+            {jobs.length === 1 ? "" : "s"}
+          </span>
+          {hasFilters && (
+            <button
+              type="button"
+              onClick={handleClearFilters}
+              className="min-h-[32px] rounded-md border border-[var(--border-color)] bg-[var(--bg-subtle)] px-2.5 py-1 font-medium text-[var(--text-primary)] hover:opacity-90"
+            >
+              Clear filters
+            </button>
+          )}
+        </div>
+      </section>
+
+      {error && (
+        <div
+          role="alert"
+          className="rounded-xl border border-[var(--danger)] bg-[var(--danger-bg)] p-4 text-sm text-[var(--danger)]"
+        >
+          {error}
+        </div>
+      )}
+
+      {notice && (
+        <div
+          role="status"
+          className="rounded-xl border border-[var(--success)] bg-[var(--success-bg)] p-4 text-sm text-[var(--success)]"
+        >
+          {notice}
+        </div>
+      )}
+
+      {!loading && jobs.length === 0 ? (
+        <div className="rounded-xl border border-dashed border-[var(--border-color)] bg-[var(--bg-surface)] p-8 text-center">
+          <h2 className="text-base font-semibold text-[var(--text-primary)]">
+            {hasFilters ? "No matching email attempts" : "No email attempts recorded"}
+          </h2>
+          <p className="mt-1 text-sm text-[var(--text-secondary)]">
+            {hasFilters
+              ? "Try adjusting or clearing your filters."
+              : "Send a test email from SMTP Settings or send an invoice batch from the Dashboard."}
+          </p>
+          {!hasFilters && (
+            <Link
+              href="/"
+              className="mt-4 inline-flex min-h-[44px] items-center rounded-lg bg-[var(--accent)] px-4 py-2 text-sm font-semibold text-[var(--accent-text)] no-underline hover:bg-[var(--accent-hover)]"
+            >
+              Back to Dashboard
+            </Link>
+          )}
+        </div>
+      ) : (
+        <div
+          tabIndex={0}
+          role="region"
+          aria-labelledby="history-table-caption"
+          className="mn-table-wrapper"
+        >
+          <table className="mn-table text-sm">
+            <caption id="history-table-caption" className="visually-hidden">
+              Email send history and SMTP responses
+            </caption>
+            <thead>
+              <tr className="text-xs font-semibold uppercase tracking-wide text-[var(--text-secondary)]">
+                <th className="w-[15%]">Recipient</th>
+                <th className="w-[11%]">Order ID</th>
+                <th className="w-[14%]">SMTP Account</th>
+                <th className="w-[14%]">Template / Format</th>
+                <th className="w-[10%]">Status</th>
+                <th className="w-[13%]">SMTP Response</th>
+                <th className="w-[10%]">Timestamp</th>
+                <th className="w-[13%]">Error / Action</th>
+              </tr>
+            </thead>
+            <tbody>
+              {jobs.map((job) => {
+                const isCancelled = job.order_status?.toUpperCase() === "CANCELLED";
+                const canResend = !job.is_test_email && Boolean(job.order_id) && !isCancelled;
+
+                return (
+                  <tr key={job.id}>
+                    <th scope="row" className="min-w-0 text-[var(--text-primary)]">
+                      <TruncatedText text={job.recipient} />
+                    </th>
+                    <td data-label="Order ID" className="text-[var(--text-secondary)]">
+                      {job.is_test_email ? "Test email" : job.order_number || "—"}
+                    </td>
+                    <td data-label="SMTP Account" className="min-w-0 text-xs text-[var(--text-secondary)]">
+                      {job.smtp_account_name ? (
+                        <TruncatedText
+                          text={`${job.smtp_account_name} (${job.smtp_provider || "smtp"})`}
+                        />
+                      ) : (
+                        "—"
+                      )}
+                    </td>
+                    <td data-label="Template / Format" className="min-w-0 text-xs text-[var(--text-secondary)]">
+                      {job.is_test_email ? (
+                        "—"
+                      ) : job.template_label ? (
+                        <TruncatedText
+                          text={`${job.template_label}${job.output_format ? ` [${job.output_format}]` : ""}`}
+                        />
+                      ) : (
+                        "—"
+                      )}
+                    </td>
+                    <td data-label="Status">
+                      <StatusBadge status={job.state} />
+                    </td>
+                    <td data-label="SMTP Response" className="min-w-0 text-[var(--text-secondary)]">
+                      <TruncatedText
+                        text={
+                          job.smtp_response ||
+                          (job.smtp_code ? String(job.smtp_code) : "—")
+                        }
+                      />
+                    </td>
+                    <td data-label="Timestamp" className="text-xs text-[var(--text-secondary)]">
+                      {formatDateTime(job.bounced_at || job.completed_at || job.started_at || job.queued_at)}
+                    </td>
+                    <td data-label="Error / Action" className="min-w-0 space-y-1.5">
+                      {job.state === "BOUNCED" ? (
+                        <TruncatedText
+                          text={[
+                            job.bounce_type ? `${job.bounce_type} bounce` : "Bounced",
+                            job.bounce_code ? `(${job.bounce_code})` : "",
+                            job.bounce_detail || job.error_detail || "",
+                          ]
+                            .filter(Boolean)
+                            .join(" ")}
+                          className="text-xs text-[var(--danger)]"
+                        />
+                      ) : job.error_detail ? (
+                        <TruncatedText
+                          text={job.error_detail}
+                          className="text-xs text-[var(--danger)]"
+                        />
+                      ) : null}
+
+                      {!job.is_test_email && job.order_id && (
+                        <button
+                          type="button"
+                          disabled={!canResend || resendingId === job.id}
+                          onClick={() => handleResend(job)}
+                          title={
+                            isCancelled
+                              ? "Cannot resend cancelled orders"
+                              : "Resend same order and invoice through its assigned SMTP"
+                          }
+                          className="min-h-[30px] rounded-md border border-[var(--border-color)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs font-medium text-[var(--accent)] hover:bg-[var(--bg-subtle)] disabled:cursor-not-allowed disabled:opacity-40"
+                        >
+                          {resendingId === job.id
+                            ? "Resending…"
+                            : isCancelled
+                            ? "Cancelled"
+                            : "Resend"}
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}
