@@ -508,7 +508,7 @@ def sweep_expired_leases(db: Session) -> dict:
                 EmailJob.lease_until.is_not(None),
                 EmailJob.lease_until < now,
             )
-            .with_for_update()
+            .with_for_update(of=EmailJob)
         )
         .unique()
         .scalars()
