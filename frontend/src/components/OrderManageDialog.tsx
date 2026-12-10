@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { StatusBadge } from "./StatusBadge";
 import { api } from "@/lib/api";
 import { formatDateTime, formatMoney } from "@/lib/format";
-import type { OrderDetail, OrderItemInput, SmtpAccount } from "@/lib/types";
+import type { BillingProfile, OrderDetail, OrderItemInput, SmtpAccount } from "@/lib/types";
 
 export type ManageTab = "contact" | "amounts" | "cancel" | "version" | "audit";
 
@@ -45,10 +45,20 @@ export function OrderManageDialog({
   const [loadError, setLoadError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<ManageTab>(initialTab);
 
-  // Contact form
+  // Contact & US Billing form
   const [customerName, setCustomerName] = useState("");
   const [customerEmail, setCustomerEmail] = useState("");
   const [customerAddress, setCustomerAddress] = useState("");
+  const [customerCompany, setCustomerCompany] = useState("");
+  const [customerPhone, setCustomerPhone] = useState("");
+  const [customerTaxId, setCustomerTaxId] = useState("");
+  const [poNumber, setPoNumber] = useState("");
+  const [paymentTerms, setPaymentTerms] = useState("");
+  const [dueDate, setDueDate] = useState("");
+  const [taxLabel, setTaxLabel] = useState("Tax");
+  const [invoiceNotes, setInvoiceNotes] = useState("");
+  const [orderBillingProfileId, setOrderBillingProfileId] = useState("");
+  const [billingProfiles, setBillingProfiles] = useState<BillingProfile[]>([]);
   const [contactReason, setContactReason] = useState("");
   const [contactError, setContactError] = useState<string | null>(null);
   const [savingContact, setSavingContact] = useState(false);
@@ -83,6 +93,15 @@ export function OrderManageDialog({
     setCustomerName(d.customer_name);
     setCustomerEmail(d.customer_email);
     setCustomerAddress(d.customer_address || "");
+    setCustomerCompany(d.customer_company || "");
+    setCustomerPhone(d.customer_phone || "");
+    setCustomerTaxId(d.customer_tax_id || "");
+    setPoNumber(d.po_number || "");
+    setPaymentTerms(d.payment_terms || "");
+    setDueDate(d.due_date || "");
+    setTaxLabel(d.tax_label || "Tax");
+    setInvoiceNotes(d.invoice_notes || "");
+    setOrderBillingProfileId(d.billing_profile_id || "");
     setContactReason("");
     setContactError(null);
 
@@ -126,7 +145,11 @@ export function OrderManageDialog({
       setLoadError(null);
       setNotice(null);
       try {
-        const d = await api.getOrderDetail(id);
+        const [d, bps] = await Promise.all([
+          api.getOrderDetail(id),
+          api.listBillingProfiles().catch(() => [] as BillingProfile[]),
+        ]);
+        setBillingProfiles(bps);
         setDetail(d);
         populateForms(d, preferredTab);
       } catch (err) {
@@ -177,6 +200,15 @@ export function OrderManageDialog({
         customer_name: customerName.trim(),
         customer_email: customerEmail.trim(),
         customer_address: customerAddress.trim() || null,
+        customer_company: customerCompany.trim() || null,
+        customer_phone: customerPhone.trim() || null,
+        customer_tax_id: customerTaxId.trim() || null,
+        po_number: poNumber.trim() || null,
+        payment_terms: paymentTerms.trim() || null,
+        due_date: dueDate.trim() || null,
+        tax_label: taxLabel.trim() || "Tax",
+        invoice_notes: invoiceNotes.trim() || null,
+        billing_profile_id: orderBillingProfileId || null,
         reason: contactReason.trim() || null,
       });
       setDetail(updated);
@@ -460,7 +492,7 @@ export function OrderManageDialog({
                         : "border border-[var(--border-color)] text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]"
                     }`}
                   >
-                    Edit contact
+                    Edit contact &amp; billing
                   </button>
                   <button
                     type="button"
@@ -564,6 +596,152 @@ export function OrderManageDialog({
                     rows={2}
                     value={customerAddress}
                     onChange={(e) => setCustomerAddress(e.target.value)}
+                    className="mn-textarea text-sm"
+                  />
+                </div>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div>
+                    <label
+                      htmlFor="edit-customer-company"
+                      className="mb-1 block text-xs font-medium text-[var(--text-secondary)]"
+                    >
+                      Company (optional)
+                    </label>
+                    <input
+                      id="edit-customer-company"
+                      type="text"
+                      value={customerCompany}
+                      onChange={(e) => setCustomerCompany(e.target.value)}
+                      className="mn-input text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="edit-customer-phone"
+                      className="mb-1 block text-xs font-medium text-[var(--text-secondary)]"
+                    >
+                      Phone (optional)
+                    </label>
+                    <input
+                      id="edit-customer-phone"
+                      type="text"
+                      value={customerPhone}
+                      onChange={(e) => setCustomerPhone(e.target.value)}
+                      className="mn-input text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="edit-customer-tax-id"
+                      className="mb-1 block text-xs font-medium text-[var(--text-secondary)]"
+                    >
+                      Customer Tax ID / EIN (optional)
+                    </label>
+                    <input
+                      id="edit-customer-tax-id"
+                      type="text"
+                      value={customerTaxId}
+                      onChange={(e) => setCustomerTaxId(e.target.value)}
+                      className="mn-input text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="edit-po-number"
+                      className="mb-1 block text-xs font-medium text-[var(--text-secondary)]"
+                    >
+                      PO Number (optional)
+                    </label>
+                    <input
+                      id="edit-po-number"
+                      type="text"
+                      value={poNumber}
+                      onChange={(e) => setPoNumber(e.target.value)}
+                      className="mn-input text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="edit-payment-terms"
+                      className="mb-1 block text-xs font-medium text-[var(--text-secondary)]"
+                    >
+                      Payment terms (e.g. Net 30)
+                    </label>
+                    <input
+                      id="edit-payment-terms"
+                      type="text"
+                      value={paymentTerms}
+                      onChange={(e) => setPaymentTerms(e.target.value)}
+                      className="mn-input text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="edit-due-date"
+                      className="mb-1 block text-xs font-medium text-[var(--text-secondary)]"
+                    >
+                      Due date (optional)
+                    </label>
+                    <input
+                      id="edit-due-date"
+                      type="text"
+                      value={dueDate}
+                      onChange={(e) => setDueDate(e.target.value)}
+                      className="mn-input text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="edit-tax-label"
+                      className="mb-1 block text-xs font-medium text-[var(--text-secondary)]"
+                    >
+                      Tax label
+                    </label>
+                    <input
+                      id="edit-tax-label"
+                      type="text"
+                      value={taxLabel}
+                      onChange={(e) => setTaxLabel(e.target.value)}
+                      placeholder="Sales Tax"
+                      className="mn-input text-sm"
+                    />
+                  </div>
+                  {billingProfiles.length > 0 && (
+                    <div>
+                      <label
+                        htmlFor="edit-order-bp"
+                        className="mb-1 block text-xs font-medium text-[var(--text-secondary)]"
+                      >
+                        US Billing Profile override
+                      </label>
+                      <select
+                        id="edit-order-bp"
+                        value={orderBillingProfileId}
+                        onChange={(e) => setOrderBillingProfileId(e.target.value)}
+                        className="mn-select text-sm"
+                      >
+                        <option value="">Inherit from SMTP account / default</option>
+                        {billingProfiles.map((bp) => (
+                          <option key={bp.id} value={bp.id}>
+                            {bp.profile_name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+                </div>
+                <div>
+                  <label
+                    htmlFor="edit-invoice-notes"
+                    className="mb-1 block text-xs font-medium text-[var(--text-secondary)]"
+                  >
+                    Invoice notes (optional)
+                  </label>
+                  <textarea
+                    id="edit-invoice-notes"
+                    rows={2}
+                    value={invoiceNotes}
+                    onChange={(e) => setInvoiceNotes(e.target.value)}
                     className="mn-textarea text-sm"
                   />
                 </div>

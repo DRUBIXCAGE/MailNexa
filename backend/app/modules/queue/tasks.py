@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import uuid
 
 from app.core.config import get_app_settings
@@ -11,24 +12,35 @@ from app.modules.queue.reconciliation import generate_reconciliation_report
 from app.modules.queue.worker_service import execute_email_job, sweep_expired_leases
 from app.services.invoice_pdf_service import sweep_stale_temp_invoices
 
+logger = logging.getLogger(__name__)
+
 
 def dispatch_outbox_record(outbox_row: Outbox) -> None:
     if outbox_row.event_type == "send_invoice":
         payload = outbox_row.payload or {}
-        job_id = payload.get("job_id") or outbox_row.aggregate_id
-        purpose = payload.get("purpose") or outbox_row.idempotency_key
-        countdown = payload.get("countdown")
+        job_id = str(payload.get("job_id") or outbox_row.aggregate_id)
+        purpose = str(payload.get("purpose") or outbox_row.idempotency_key)
         app_settings = get_app_settings()
-        if countdown and not app_settings.celery_task_always_eager:
-            send_email_job_task.apply_async(args=[str(job_id), str(purpose)], countdown=float(countdown))
+        eager = app_settings.celery_task_always_eager or bool(celery_app.conf.task_always_eager)
+        logger.info(
+            "outbox_enqueue_send_task outbox_id=%s job_id=%s purpose=%s queue=celery eager=%s",
+            outbox_row.id,
+            job_id,
+            purpose,
+            eager,
+        )
+        if eager:
+            send_email_job_task.apply_async(args=[job_id, purpose])
         else:
-            send_email_job_task.apply_async(args=[str(job_id), str(purpose)])
+            send_email_job_task.delay(job_id, purpose)
 
 
 @celery_app.task(name="mailnexa.send_email_job")
 def send_email_job_task(job_id: str, purpose: str = "send_attempt_1") -> dict:
+    logger.info("send_task_received job_id=%s purpose=%s", job_id, purpose)
     res = execute_email_job(uuid.UUID(job_id), purpose=purpose)
-    # After a job executes, dispatch any newly written retry/paced outbox event immediately
+    logger.info("send_task_completed job_id=%s purpose=%s outcome=%s", job_id, purpose, res)
+    # After a job executes, dispatch any newly written immediately-due outbox event
     with SessionLocal() as db:
         dispatch_pending_outbox(db, dispatch_outbox_record, limit=50)
     return res
@@ -44,6 +56,13 @@ def sweep_outbox_and_leases_task() -> dict:
         app_settings.temp_invoice_path,
         max_age_seconds=app_settings.temp_file_max_age_seconds,
         wipe_all=False,
+    )
+    logger.info(
+        "sweep_outbox_and_leases dispatched=%d marked_unknown=%d requeued=%d swept_temp_entries=%d",
+        dispatched,
+        lease_res["marked_unknown"],
+        lease_res["requeued"],
+        swept_files,
     )
     return {
         "dispatched": dispatched,

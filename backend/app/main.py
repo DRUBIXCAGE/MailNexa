@@ -6,11 +6,24 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api import automation, dashboard, deliverability, emails, health, imports, orders, settings, smtp_accounts, templates
-from app.core.config import get_app_settings
+from app.api import (
+    automation,
+    billing_profiles,
+    dashboard,
+    deliverability,
+    emails,
+    health,
+    imports,
+    orders,
+    settings,
+    smtp_accounts,
+    templates,
+)
+from app.core.config import configure_app_logging, get_app_settings
 from app.modules.templates.html_engine import check_renderer_health
 from app.services.invoice_pdf_service import sweep_stale_temp_invoices
 
+configure_app_logging()
 logger = logging.getLogger(__name__)
 
 
@@ -50,6 +63,7 @@ app.add_middleware(
 app.include_router(health.router)
 app.include_router(dashboard.router)
 app.include_router(settings.router)
+app.include_router(billing_profiles.router)
 app.include_router(smtp_accounts.router)
 app.include_router(imports.router)
 app.include_router(orders.router)

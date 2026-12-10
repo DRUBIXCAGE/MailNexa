@@ -25,13 +25,22 @@ from app.services import send_service
 def _start_smtp_server(*, fail_auth: bool = False):
     received: list[str] = []
 
+    class _StoreMockSmtpServer(socketserver.ThreadingTCPServer):
+        allow_reuse_address = True
+        daemon_threads = True
+        block_on_close = False
+
     class _Handler(socketserver.StreamRequestHandler):
         def handle(self) -> None:
+            self.request.settimeout(2.0)
             self.wfile.write(b"220 localhost ESMTP StoreServer\r\n")
             self.wfile.flush()
             in_data = False
             while True:
-                line = self.rfile.readline()
+                try:
+                    line = self.rfile.readline()
+                except (TimeoutError, OSError):
+                    break
                 if not line:
                     break
                 if in_data:
@@ -63,7 +72,7 @@ def _start_smtp_server(*, fail_auth: bool = False):
                     self.wfile.write(b"250 2.0.0 Ok\r\n")
                 self.wfile.flush()
 
-    srv = socketserver.ThreadingTCPServer(("127.0.0.1", 0), _Handler)
+    srv = _StoreMockSmtpServer(("127.0.0.1", 0), _Handler)
     thr = threading.Thread(target=srv.serve_forever, daemon=True)
     thr.start()
     return srv, srv.server_address[1], received

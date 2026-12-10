@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, joinedload
 
@@ -20,13 +20,13 @@ from app.modules.queue.outbox import dispatch_pending_outbox
 from app.modules.queue.rate_limiter import upsert_rate_limit
 from app.modules.queue.reconciliation import generate_reconciliation_report
 from app.modules.queue.suppression import add_suppression, remove_suppression
-from app.modules.queue.tasks import dispatch_outbox_record
 from app.modules.queue.worker_service import (
     cancel_dead_letter,
     resolve_unknown_job,
     retry_dead_letter,
     sweep_expired_leases,
 )
+from app.services.send_service import dispatch_batch_outbox_smart, flush_stuck_queued_jobs
 from app.schemas.reliability import (
     AutomationJobOut,
     AutomationOverviewOut,
@@ -129,7 +129,10 @@ def get_automation_overview(db: Session = Depends(get_db)) -> AutomationOverview
         )
 
     undispatched = db.execute(
-        select(func.count(Outbox.id)).where(Outbox.dispatched_at.is_(None))
+        select(func.count(Outbox.id)).where(
+            Outbox.status == "pending",
+            Outbox.dispatched_at.is_(None),
+        )
     ).scalar_one()
 
     rate_rows = list(
@@ -162,25 +165,26 @@ def get_automation_overview(db: Session = Depends(get_db)) -> AutomationOverview
 
 
 @router.post("/sweep")
-def run_lease_and_outbox_sweep(db: Session = Depends(get_db)) -> dict:
+def run_lease_and_outbox_sweep(
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+) -> dict:
     lease_res = sweep_expired_leases(db)
-    try:
-        dispatched = dispatch_pending_outbox(db, dispatch_outbox_record, limit=100)
-    except Exception:
-        dispatched = 0
-    return {"dispatched": dispatched, **lease_res}
+    flush_res = flush_stuck_queued_jobs(db, background_tasks=background_tasks, limit=100)
+    return {"dispatched": flush_res["dispatched"], "mode": flush_res["mode"], **lease_res}
 
 
 @router.post("/dead-letters/{dead_letter_id}/retry")
-def retry_dead_letter_endpoint(dead_letter_id: uuid.UUID, db: Session = Depends(get_db)) -> dict:
+def retry_dead_letter_endpoint(
+    dead_letter_id: uuid.UUID,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+) -> dict:
     try:
         job = retry_dead_letter(db, dead_letter_id)
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
-    try:
-        dispatch_pending_outbox(db, dispatch_outbox_record, limit=20)
-    except Exception:
-        pass
+    dispatch_batch_outbox_smart(db, background_tasks=background_tasks, limit=20)
     return {"job_id": str(job.id), "state": job.state}
 
 
@@ -197,6 +201,7 @@ def cancel_dead_letter_endpoint(dead_letter_id: uuid.UUID, db: Session = Depends
 def resolve_unknown_endpoint(
     job_id: uuid.UUID,
     payload: ResolveUnknownIn,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
 ) -> dict:
     try:
@@ -204,10 +209,7 @@ def resolve_unknown_endpoint(
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     if payload.decision == "RESEND":
-        try:
-            dispatch_pending_outbox(db, dispatch_outbox_record, limit=20)
-        except Exception:
-            pass
+        dispatch_batch_outbox_smart(db, background_tasks=background_tasks, limit=20)
     return {"job_id": str(job.id), "state": job.state}
 
 

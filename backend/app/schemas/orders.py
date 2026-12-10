@@ -27,6 +27,15 @@ class OrderContactUpdateIn(BaseModel):
     customer_name: str = Field(..., min_length=1, max_length=255)
     customer_email: str = Field(..., min_length=3, max_length=320)
     customer_address: str | None = Field(default=None, max_length=1000)
+    customer_company: str | None = Field(default=None, max_length=255)
+    customer_phone: str | None = Field(default=None, max_length=64)
+    customer_tax_id: str | None = Field(default=None, max_length=64)
+    po_number: str | None = Field(default=None, max_length=128)
+    payment_terms: str | None = Field(default=None, max_length=255)
+    due_date: str | None = Field(default=None, max_length=64)
+    tax_label: str | None = Field(default=None, max_length=64)
+    invoice_notes: str | None = Field(default=None, max_length=2000)
+    billing_profile_id: uuid.UUID | None = None
     reason: str | None = Field(default=None, max_length=500)
 
 
@@ -118,6 +127,8 @@ class OrderListItemOut(BaseModel):
     smtp_provider: str | None = None
     smtp_sender_email: str | None = None
     smtp_sender_domain: str | None = None
+    billing_profile_id: uuid.UUID | None = None
+    billing_profile_name: str | None = None
     created_at: datetime
 
 
@@ -129,6 +140,14 @@ class OrderDetailOut(BaseModel):
     customer_name: str
     customer_email: str
     customer_address: str | None = None
+    customer_company: str | None = None
+    customer_phone: str | None = None
+    customer_tax_id: str | None = None
+    po_number: str | None = None
+    payment_terms: str | None = None
+    due_date: str | None = None
+    tax_label: str = "Tax"
+    invoice_notes: str | None = None
     source_order_reference: str | None = None
     order_date: date | None = None
     currency: str
@@ -159,6 +178,8 @@ class OrderDetailOut(BaseModel):
     smtp_provider: str | None = None
     smtp_sender_email: str | None = None
     smtp_sender_domain: str | None = None
+    billing_profile_id: uuid.UUID | None = None
+    billing_profile_name: str | None = None
     created_at: datetime
     items: list[OrderItemOut]
     audit_logs: list[OrderAuditLogOut] = []
@@ -175,6 +196,14 @@ class InvoicePreviewOut(BaseModel):
     customer_name: str
     customer_email: str
     customer_address: str | None = None
+    customer_company: str | None = None
+    customer_phone: str | None = None
+    customer_tax_id: str | None = None
+    po_number: str | None = None
+    payment_terms: str | None = None
+    due_date: str | None = None
+    tax_label: str = "Tax"
+    invoice_notes: str | None = None
     source_order_reference: str | None = None
     order_date: date | None = None
     currency: str

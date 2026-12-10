@@ -3,19 +3,22 @@
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { StatusBadge } from "@/components/StatusBadge";
+import { notifyToast } from "@/components/ToastViewport";
 import { TruncatedText } from "@/components/TruncatedText";
 import { api } from "@/lib/api";
 import { formatDateTime } from "@/lib/format";
-import type { EmailJob, ProviderPreset, SmtpAccount } from "@/lib/types";
+import type { EmailJob, ProviderPreset, SmtpAccount, SystemHealthResponse } from "@/lib/types";
 
 export default function EmailHistoryPage() {
   const [jobs, setJobs] = useState<EmailJob[]>([]);
   const [accounts, setAccounts] = useState<SmtpAccount[]>([]);
   const [providers, setProviders] = useState<ProviderPreset[]>([]);
+  const [health, setHealth] = useState<SystemHealthResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [resendingId, setResendingId] = useState<string | null>(null);
+  const [flushingQueued, setFlushingQueued] = useState(false);
 
   // Active filters
   const [statusFilter, setStatusFilter] = useState("");
@@ -40,14 +43,16 @@ export default function EmailHistoryPage() {
 
   const loadHistory = useCallback(async () => {
     try {
-      const [data, accts, provs] = await Promise.all([
+      const [data, accts, provs, sysHealth] = await Promise.all([
         api.getEmailHistory(activeFilters),
         api.listSmtpAccounts(),
         api.listSmtpProviders(),
+        api.getHealth().catch(() => null),
       ]);
       setJobs(data);
       setAccounts(accts);
       setProviders(provs);
+      if (sysHealth) setHealth(sysHealth);
       setError(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load email history.");
@@ -95,6 +100,34 @@ export default function EmailHistoryPage() {
       setError(err instanceof Error ? err.message : "Could not resend invoice.");
     } finally {
       setResendingId(null);
+    }
+  };
+
+  const queuedCount = jobs.filter((j) => j.state === "QUEUED").length;
+  const workerOrRedisDown = Boolean(
+    health && (health.worker?.status !== "up" || health.redis?.status !== "up")
+  );
+
+  const handleDispatchQueued = async () => {
+    if (flushingQueued) return;
+    setFlushingQueued(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await api.dispatchQueuedEmails();
+      const msg =
+        res.queued_found === 0
+          ? "No due queued emails were waiting."
+          : `Dispatched ${res.dispatched} queued email(s) via ${res.mode === "background_fallback" ? "background fallback" : res.mode}.`;
+      setNotice(msg);
+      notifyToast("success", msg);
+      await loadHistory();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Could not process queued emails.";
+      setError(msg);
+      notifyToast("error", msg);
+    } finally {
+      setFlushingQueued(false);
     }
   };
 
@@ -271,6 +304,33 @@ export default function EmailHistoryPage() {
         </div>
       )}
 
+      {queuedCount > 0 && (
+        <div
+          role="status"
+          className="flex flex-col gap-3 rounded-xl border border-[var(--warning)] bg-[var(--warning-bg)] p-4 text-sm text-[var(--warning)] sm:flex-row sm:items-center sm:justify-between"
+        >
+          <div className="space-y-1">
+            <p className="font-semibold">
+              {queuedCount} email attempt{queuedCount === 1 ? " is" : "s are"} currently in Queued state
+              {workerOrRedisDown ? " (Celery Worker or Redis appears offline)" : ""}.
+            </p>
+            <p className="text-xs opacity-90">
+              {workerOrRedisDown
+                ? `Redis: ${health?.redis?.detail || "down"} · Worker: ${health?.worker?.detail || "down"}. You can start the Docker worker/Redis services or process queued jobs right now via background fallback.`
+                : "If queued jobs remain stuck after a server restart or missed Redis wake-up, click Process queued now."}
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={flushingQueued}
+            onClick={handleDispatchQueued}
+            className="min-h-[40px] shrink-0 rounded-lg bg-[var(--accent)] px-4 py-2 text-xs font-semibold text-[var(--accent-text)] hover:bg-[var(--accent-hover)] disabled:opacity-50"
+          >
+            {flushingQueued ? "Processing…" : "Process queued now"}
+          </button>
+        </div>
+      )}
+
       {!loading && jobs.length === 0 ? (
         <div className="rounded-xl border border-dashed border-[var(--border-color)] bg-[var(--bg-surface)] p-8 text-center">
           <h2 className="text-base font-semibold text-[var(--text-primary)]">
@@ -297,20 +357,20 @@ export default function EmailHistoryPage() {
           aria-labelledby="history-table-caption"
           className="mn-table-wrapper"
         >
-          <table className="mn-table text-sm">
+          <table className="mn-table min-w-[980px] text-sm">
             <caption id="history-table-caption" className="visually-hidden">
               Email send history and SMTP responses
             </caption>
             <thead>
               <tr className="text-xs font-semibold uppercase tracking-wide text-[var(--text-secondary)]">
-                <th className="w-[15%]">Recipient</th>
-                <th className="w-[11%]">Order ID</th>
-                <th className="w-[14%]">SMTP Account</th>
-                <th className="w-[14%]">Template / Format</th>
-                <th className="w-[10%]">Status</th>
-                <th className="w-[13%]">SMTP Response</th>
-                <th className="w-[10%]">Timestamp</th>
-                <th className="w-[13%]">Error / Action</th>
+                <th className="w-[16%] min-w-[140px]">Recipient</th>
+                <th className="w-[13%] min-w-[125px] whitespace-nowrap">Order ID</th>
+                <th className="w-[14%] min-w-[125px]">SMTP Account</th>
+                <th className="w-[13%] min-w-[120px]">Template / Format</th>
+                <th className="w-[11%] min-w-[110px] whitespace-nowrap">Status</th>
+                <th className="w-[12%] min-w-[115px]">SMTP Response</th>
+                <th className="w-[11%] min-w-[120px] whitespace-nowrap">Timestamp</th>
+                <th className="w-[10%] min-w-[115px]">Error / Action</th>
               </tr>
             </thead>
             <tbody>
@@ -323,7 +383,7 @@ export default function EmailHistoryPage() {
                     <th scope="row" className="min-w-0 text-[var(--text-primary)]">
                       <TruncatedText text={job.recipient} />
                     </th>
-                    <td data-label="Order ID" className="text-[var(--text-secondary)]">
+                    <td data-label="Order ID" className="whitespace-nowrap text-[var(--text-secondary)]">
                       {job.is_test_email ? "Test email" : job.order_number || "—"}
                     </td>
                     <td data-label="SMTP Account" className="min-w-0 text-xs text-[var(--text-secondary)]">
@@ -346,7 +406,7 @@ export default function EmailHistoryPage() {
                         "—"
                       )}
                     </td>
-                    <td data-label="Status">
+                    <td data-label="Status" className="whitespace-nowrap">
                       <StatusBadge status={job.state} />
                     </td>
                     <td data-label="SMTP Response" className="min-w-0 text-[var(--text-secondary)]">
@@ -357,7 +417,7 @@ export default function EmailHistoryPage() {
                         }
                       />
                     </td>
-                    <td data-label="Timestamp" className="text-xs text-[var(--text-secondary)]">
+                    <td data-label="Timestamp" className="whitespace-nowrap text-xs text-[var(--text-secondary)]">
                       {formatDateTime(job.bounced_at || job.completed_at || job.started_at || job.queued_at)}
                     </td>
                     <td data-label="Error / Action" className="min-w-0 space-y-1.5">

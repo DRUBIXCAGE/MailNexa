@@ -9,6 +9,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.config import get_app_settings
+from app.models.billing_profile import BillingProfile
 from app.models.customer import Customer
 from app.models.invoice import Invoice
 from app.models.order import Order, OrderAuditLog, OrderItem, utcnow
@@ -247,6 +248,16 @@ def _apply_contact_changes(
     customer_name: str,
     customer_email: str,
     customer_address: str | None,
+    customer_company: str | None = None,
+    customer_phone: str | None = None,
+    customer_tax_id: str | None = None,
+    po_number: str | None = None,
+    payment_terms: str | None = None,
+    due_date: str | None = None,
+    tax_label: str | None = None,
+    invoice_notes: str | None = None,
+    billing_profile_id: uuid.UUID | None = None,
+    update_billing_profile_id: bool = False,
     action: str,
     reason: str | None = None,
 ) -> None:
@@ -325,6 +336,66 @@ def _apply_contact_changes(
             new_value=clean_address,
             reason=reason,
         )
+
+    optional_updates: list[tuple[str, str | None]] = []
+    if customer_company is not None:
+        val = customer_company.strip() or None
+        optional_updates.append(("customer_company", val))
+        if order.customer:
+            order.customer.company = val
+    if customer_phone is not None:
+        val = customer_phone.strip() or None
+        optional_updates.append(("customer_phone", val))
+        if order.customer:
+            order.customer.phone = val
+    if customer_tax_id is not None:
+        val = customer_tax_id.strip() or None
+        optional_updates.append(("customer_gstin", val))
+        if order.customer:
+            order.customer.gstin = val
+    if po_number is not None:
+        optional_updates.append(("po_number", po_number.strip() or None))
+    if payment_terms is not None:
+        optional_updates.append(("payment_terms", payment_terms.strip() or None))
+    if due_date is not None:
+        optional_updates.append(("due_date", due_date.strip() or None))
+    if tax_label is not None:
+        optional_updates.append(("tax_label", tax_label.strip() or "Tax"))
+    if invoice_notes is not None:
+        optional_updates.append(("invoice_notes", invoice_notes.strip() or None))
+
+    for attr_name, new_val in optional_updates:
+        old_val = getattr(order, attr_name, None)
+        if (old_val or "") != (new_val or ""):
+            setattr(order, attr_name, new_val)
+            _record_audit(
+                db,
+                order_id=order.id,
+                action=action,
+                field_name=attr_name,
+                old_value=old_val,
+                new_value=new_val,
+                reason=reason,
+            )
+
+    if update_billing_profile_id:
+        if billing_profile_id is not None:
+            bp = db.execute(select(BillingProfile).where(BillingProfile.id == billing_profile_id)).scalar_one_or_none()
+            if bp is None:
+                raise ValueError("Selected billing profile was not found.")
+        old_bp = str(order.billing_profile_id) if order.billing_profile_id else None
+        new_bp = str(billing_profile_id) if billing_profile_id else None
+        if old_bp != new_bp:
+            order.billing_profile_id = billing_profile_id
+            _record_audit(
+                db,
+                order_id=order.id,
+                action=action,
+                field_name="billing_profile_id",
+                old_value=old_bp,
+                new_value=new_bp,
+                reason=reason,
+            )
 
 
 def _apply_amounts_changes(
@@ -494,9 +565,19 @@ def update_pending_order_contact(
     customer_name: str,
     customer_email: str,
     customer_address: str | None = None,
+    customer_company: str | None = None,
+    customer_phone: str | None = None,
+    customer_tax_id: str | None = None,
+    po_number: str | None = None,
+    payment_terms: str | None = None,
+    due_date: str | None = None,
+    tax_label: str | None = None,
+    invoice_notes: str | None = None,
+    billing_profile_id: uuid.UUID | None = None,
+    update_billing_profile_id: bool = False,
     reason: str | None = None,
 ) -> Order:
-    """Update contact fields on a PENDING order without changing order/invoice numbers or version."""
+    """Update contact and US billing fields on a PENDING order without changing order/invoice numbers or version."""
     _ensure_pending_order(order)
     _apply_contact_changes(
         db,
@@ -504,6 +585,16 @@ def update_pending_order_contact(
         customer_name=customer_name,
         customer_email=customer_email,
         customer_address=customer_address,
+        customer_company=customer_company,
+        customer_phone=customer_phone,
+        customer_tax_id=customer_tax_id,
+        po_number=po_number,
+        payment_terms=payment_terms,
+        due_date=due_date,
+        tax_label=tax_label,
+        invoice_notes=invoice_notes,
+        billing_profile_id=billing_profile_id,
+        update_billing_profile_id=update_billing_profile_id,
         action="EDIT_CONTACT",
         reason=reason,
     )

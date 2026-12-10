@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import random
 import socket
 import uuid
@@ -8,7 +9,7 @@ from pathlib import Path
 
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.orm import Session, selectinload
 
 from app.core.config import get_app_settings
 from app.core.crypto import CryptoConfigurationError, SecretDecryptionError
@@ -19,17 +20,17 @@ from app.models.import_batch import ImportBatch
 from app.models.reliability import DeadLetter, JobIdempotency
 from app.models.settings import Settings
 from app.models.smtp_account import SmtpAccount
-from app.models.templates import TemplateFont
-from app.modules.queue.outbox import enqueue_outbox_event
+from app.models.templates import InvoiceTemplate, TemplateFont, TemplateVersion
+from app.modules.queue.outbox import dispatch_pending_outbox, enqueue_outbox_event
 from app.modules.queue.rate_limiter import acquire_send_tokens
 from app.modules.queue.suppression import add_suppression, is_suppressed
 from app.modules.templates.html_engine import (
     TemplateRenderError,
-    business_profile_from_settings,
     render_pdf_first_page_png,
+    resolve_business_profile,
 )
 from app.modules.templates.renderer import render_invoice_pdf_to_temp_for_order, resolve_render_target
-from app.services.invoice_pdf_service import cleanup_job_temp_dir
+from app.services.invoice_pdf_service import cleanup_job_temp_dir, sweep_stale_temp_invoices
 from app.services.order_service import record_order_audit
 from app.services.send_service import load_smtp_config
 from app.services.smtp_account_service import (
@@ -40,6 +41,8 @@ from app.services.smtp_account_service import (
 from app.services.smtp_service import build_invoice_email_message, send_email_via_smtp
 
 PERMANENT_REJECT_CODES = {550, 551, 553, 554}
+
+logger = logging.getLogger(__name__)
 
 
 def claim_job_idempotency(db: Session, job_id: uuid.UUID, purpose: str) -> bool:
@@ -121,22 +124,10 @@ def execute_email_job(
     job_dir: Path | None = None
 
     with make_session() as db:
-        # 1. Idempotency claim: UNIQUE per (job_id, purpose)
-        job = (
-            db.execute(
-                select(EmailJob)
-                .options(
-                    joinedload(EmailJob.batch),
-                    joinedload(EmailJob.order).joinedload(EmailJob.order.property.mapper.class_.customer),  # type: ignore[attr-defined]
-                    joinedload(EmailJob.order).joinedload(EmailJob.order.property.mapper.class_.items),  # type: ignore[attr-defined]
-                    joinedload(EmailJob.invoice),
-                )
-                .where(EmailJob.id == job_id)
-                .with_for_update()
-            )
-            .unique()
-            .scalar_one_or_none()
-        )
+        # 1. Idempotency claim: lock ONLY the base EmailJob row (no LEFT OUTER JOINs for PostgreSQL safety)
+        job = db.execute(
+            select(EmailJob).where(EmailJob.id == job_id).with_for_update(of=EmailJob)
+        ).scalar_one_or_none()
         if job is None:
             return {"status": "missing"}
 
@@ -145,6 +136,18 @@ def execute_email_job(
 
         if not claim_job_idempotency(db, job.id, purpose):
             return {"status": "duplicate_skipped", "purpose": purpose}
+
+        # Load related rows separately (no outer-join lock)
+        if job.order_id is not None:
+            from app.models.order import Order
+
+            db.execute(
+                select(Order)
+                .options(selectinload(Order.customer), selectinload(Order.items))
+                .where(Order.id == job.order_id)
+            ).scalar_one_or_none()
+        _ = job.invoice
+        _ = job.batch
 
         # 2. Automatic suppression check
         sup = is_suppressed(db, job.recipient)
@@ -224,9 +227,9 @@ def execute_email_job(
                     payload={
                         "job_id": str(job.id),
                         "purpose": cool_purpose,
-                        "countdown": delay_s,
                         "dispatch_after": next_time.isoformat(),
                     },
+                    available_at=next_time,
                 )
                 db.commit()
                 return {
@@ -251,9 +254,9 @@ def execute_email_job(
                 payload={
                     "job_id": str(job.id),
                     "purpose": pace_purpose,
-                    "countdown": wait_seconds,
                     "dispatch_after": next_time.isoformat(),
                 },
+                available_at=next_time,
             )
             db.commit()
             return {"status": "throttled", "countdown": wait_seconds}
@@ -301,7 +304,7 @@ def execute_email_job(
                 use_active_template=batch_use_active,
                 output_format_override=batch_output_override,
             )
-            biz_profile = business_profile_from_settings(settings_row)
+            biz_profile = resolve_business_profile(db, order=job.order, settings_row=settings_row)
             job_dir, pdf_path, pdf_bytes, tpl_ver_id, resolved_output = render_invoice_pdf_to_temp_for_order(
                 job.order,
                 job.invoice,
@@ -363,6 +366,15 @@ def execute_email_job(
 
             result = send_email_via_smtp(cfg, msg, message_id, envelope_from=envelope_from)
             done_at = datetime.now(timezone.utc)
+            logger.info(
+                "smtp_result job_id=%s order=%s recipient=%s state=%s smtp_code=%s smtp_response=%s",
+                job.id,
+                job.order.order_number if job.order else None,
+                job.recipient,
+                result.state,
+                result.smtp_code,
+                result.smtp_response,
+            )
 
             job.smtp_code = result.smtp_code
             job.smtp_response = result.smtp_response
@@ -475,8 +487,9 @@ def _handle_transient_failure(db: Session, job: EmailJob, error_text: str) -> di
             payload={
                 "job_id": str(job.id),
                 "purpose": next_purpose,
-                "countdown": delay,
+                "dispatch_after": next_at.isoformat(),
             },
+            available_at=next_at,
         )
         db.commit()
         return {"status": "retrying", "countdown": delay, "attempt": job.attempt_count}
@@ -502,16 +515,14 @@ def sweep_expired_leases(db: Session) -> dict:
     expired = list(
         db.execute(
             select(EmailJob)
-            .options(joinedload(EmailJob.invoice), joinedload(EmailJob.order))
+            .options(selectinload(EmailJob.invoice), selectinload(EmailJob.order))
             .where(
                 EmailJob.state == "SENDING",
                 EmailJob.lease_until.is_not(None),
                 EmailJob.lease_until < now,
             )
-            .with_for_update()
-        )
-        .unique()
-        .scalars()
+            .with_for_update(of=EmailJob)
+        ).scalars()
     )
 
     marked_unknown = 0
@@ -552,21 +563,47 @@ def sweep_expired_leases(db: Session) -> dict:
     return {"marked_unknown": marked_unknown, "requeued": requeued}
 
 
+def run_outbox_jobs_fallback(
+    items: list[tuple[str, str]],
+    *,
+    session_factory=None,
+) -> dict:
+    """Execute send_invoice jobs safely in a background thread when Redis/Celery worker is down.
+
+    Uses the exact same PostgreSQL-idempotent execute_email_job path so jobs never double-send.
+    """
+    app_settings = get_app_settings()
+    processed = 0
+    for job_id_str, purpose in items:
+        try:
+            execute_email_job(
+                uuid.UUID(job_id_str),
+                purpose=purpose or "send_attempt_1",
+                session_factory=session_factory,
+            )
+            processed += 1
+        except Exception:
+            continue
+
+    sweep_stale_temp_invoices(
+        app_settings.temp_invoice_path,
+        max_age_seconds=app_settings.temp_file_max_age_seconds,
+        wipe_all=False,
+    )
+    return {"processed": processed}
+
+
 def retry_dead_letter(db: Session, dead_letter_id: uuid.UUID) -> EmailJob:
     dl = db.execute(select(DeadLetter).where(DeadLetter.id == dead_letter_id)).scalar_one_or_none()
     if dl is None:
         raise ValueError("Dead-letter entry not found.")
 
-    job = (
-        db.execute(
-            select(EmailJob)
-            .options(joinedload(EmailJob.invoice), joinedload(EmailJob.order))
-            .where(EmailJob.id == dl.job_id)
-            .with_for_update()
-        )
-        .unique()
-        .scalar_one_or_none()
-    )
+    job = db.execute(
+        select(EmailJob)
+        .options(selectinload(EmailJob.invoice), selectinload(EmailJob.order))
+        .where(EmailJob.id == dl.job_id)
+        .with_for_update(of=EmailJob)
+    ).scalar_one_or_none()
     if job is None:
         raise ValueError("Associated email job not found.")
 
@@ -605,16 +642,12 @@ def cancel_dead_letter(db: Session, dead_letter_id: uuid.UUID) -> EmailJob:
     if dl is None:
         raise ValueError("Dead-letter entry not found.")
 
-    job = (
-        db.execute(
-            select(EmailJob)
-            .options(joinedload(EmailJob.invoice), joinedload(EmailJob.order))
-            .where(EmailJob.id == dl.job_id)
-            .with_for_update()
-        )
-        .unique()
-        .scalar_one_or_none()
-    )
+    job = db.execute(
+        select(EmailJob)
+        .options(selectinload(EmailJob.invoice), selectinload(EmailJob.order))
+        .where(EmailJob.id == dl.job_id)
+        .with_for_update(of=EmailJob)
+    ).scalar_one_or_none()
     if job is None:
         raise ValueError("Associated email job not found.")
 
@@ -632,16 +665,12 @@ def cancel_dead_letter(db: Session, dead_letter_id: uuid.UUID) -> EmailJob:
 
 
 def resolve_unknown_job(db: Session, job_id: uuid.UUID, decision: str) -> EmailJob:
-    job = (
-        db.execute(
-            select(EmailJob)
-            .options(joinedload(EmailJob.invoice), joinedload(EmailJob.order))
-            .where(EmailJob.id == job_id)
-            .with_for_update()
-        )
-        .unique()
-        .scalar_one_or_none()
-    )
+    job = db.execute(
+        select(EmailJob)
+        .options(selectinload(EmailJob.invoice), selectinload(EmailJob.order))
+        .where(EmailJob.id == job_id)
+        .with_for_update(of=EmailJob)
+    ).scalar_one_or_none()
     if job is None or job.state != "UNKNOWN":
         raise ValueError("Email job is not in UNKNOWN state.")
 

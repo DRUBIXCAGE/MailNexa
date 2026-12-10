@@ -9,7 +9,8 @@ import { api } from "@/lib/api";
 import { formatDateTime } from "@/lib/format";
 import type {
   AccountAuditLog,
-  BusinessProfile,
+  BillingProfile,
+  BillingProfilePayload,
   ProviderPreset,
   SecurityMode,
   SmtpAccount,
@@ -37,6 +38,7 @@ export default function SettingsPage() {
   const [perMinuteLimit, setPerMinuteLimit] = useState("20");
   const [dailyLimit, setDailyLimit] = useState("500");
   const [isDefault, setIsDefault] = useState(true);
+  const [smtpBillingProfileId, setSmtpBillingProfileId] = useState<string>("");
 
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -52,18 +54,50 @@ export default function SettingsPage() {
   const [banner, setBanner] = useState<{ ok: boolean; text: string } | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
 
-  const [bizProfile, setBizProfile] = useState<BusinessProfile>({
+  const [billingProfiles, setBillingProfiles] = useState<BillingProfile[]>([]);
+  const [editingBillingId, setEditingBillingId] = useState<string | null>(null);
+  const [billingForm, setBillingForm] = useState<BillingProfilePayload>({
+    profile_name: "",
     business_name: "",
     business_email: "",
-    business_gstin: "",
+    business_phone: "",
+    business_address: "",
+    tax_id: "",
     payment_method: "",
     bank_name: "",
     bank_account_number: "",
-    bank_ifsc: "",
-    upi_id: "",
+    routing_number: "",
+    swift_code: "",
+    payment_link: "",
     payment_instructions: "",
+    default_tax_label: "",
+    is_default: false,
+    smtp_account_ids: [],
   });
-  const [savingBizProfile, setSavingBizProfile] = useState(false);
+  const [savingBilling, setSavingBilling] = useState(false);
+  const [deletingBillingId, setDeletingBillingId] = useState<string | null>(null);
+
+  const resetBillingForm = useCallback((existingCount: number) => {
+    setEditingBillingId(null);
+    setBillingForm({
+      profile_name: "",
+      business_name: "",
+      business_email: "",
+      business_phone: "",
+      business_address: "",
+      tax_id: "",
+      payment_method: "",
+      bank_name: "",
+      bank_account_number: "",
+      routing_number: "",
+      swift_code: "",
+      payment_link: "",
+      payment_instructions: "",
+      default_tax_label: "",
+      is_default: existingCount === 0,
+      smtp_account_ids: [],
+    });
+  }, []);
 
   const resetForm = useCallback((existingCount: number) => {
     setEditingId(null);
@@ -82,21 +116,22 @@ export default function SettingsPage() {
     setPerMinuteLimit("20");
     setDailyLimit("500");
     setIsDefault(existingCount === 0);
+    setSmtpBillingProfileId("");
     setFieldErrors({});
   }, []);
 
   const loadAll = useCallback(async () => {
     try {
-      const [prov, accts, logs, bp] = await Promise.all([
+      const [prov, accts, logs, bps] = await Promise.all([
         api.listSmtpProviders(),
         api.listSmtpAccounts(),
         api.listSmtpAccountAuditLogs(),
-        api.getBusinessProfile(),
+        api.listBillingProfiles(),
       ]);
       setProviders(prov);
       setAccounts(accts);
       setAuditLogs(logs);
-      setBizProfile(bp);
+      setBillingProfiles(bps);
       return accts;
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Failed to load SMTP accounts.";
@@ -108,22 +143,85 @@ export default function SettingsPage() {
     }
   }, []);
 
-  const handleSaveBusinessProfile = async (e: React.FormEvent) => {
+  const handleStartEditBilling = (bp: BillingProfile) => {
+    setEditingBillingId(bp.id);
+    setBillingForm({
+      profile_name: bp.profile_name,
+      business_name: bp.business_name,
+      business_email: bp.business_email,
+      business_phone: bp.business_phone,
+      business_address: bp.business_address,
+      tax_id: bp.tax_id,
+      payment_method: bp.payment_method,
+      bank_name: bp.bank_name,
+      bank_account_number: bp.bank_account_number,
+      routing_number: bp.routing_number,
+      swift_code: bp.swift_code,
+      payment_link: bp.payment_link,
+      payment_instructions: bp.payment_instructions,
+      default_tax_label: bp.default_tax_label || "",
+      is_default: bp.is_default,
+      smtp_account_ids: bp.smtp_account_ids || [],
+    });
+    setBanner(null);
+  };
+
+  const handleToggleBillingSmtp = (smtpId: string) => {
+    setBillingForm((prev) => {
+      const exists = prev.smtp_account_ids.includes(smtpId);
+      return {
+        ...prev,
+        smtp_account_ids: exists
+          ? prev.smtp_account_ids.filter((id) => id !== smtpId)
+          : [...prev.smtp_account_ids, smtpId],
+      };
+    });
+  };
+
+  const handleSaveBillingProfile = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (savingBizProfile) return;
-    setSavingBizProfile(true);
+    if (savingBilling) return;
+    setSavingBilling(true);
     try {
-      const saved = await api.saveBusinessProfile(bizProfile);
-      setBizProfile(saved);
-      const msg = "Saved Business Profile & payment details for future invoice renders.";
-      setBanner({ ok: true, text: msg });
-      notifyToast("success", msg);
+      const saved = editingBillingId
+        ? await api.updateBillingProfile(editingBillingId, billingForm)
+        : await api.createBillingProfile(billingForm);
+      const okMsg = `${editingBillingId ? "Updated" : "Created"} US billing profile "${saved.profile_name}"${
+        saved.connected_smtp_names.length > 0
+          ? ` connected to ${saved.connected_smtp_names.length} SMTP account(s)`
+          : ""
+      }.`;
+      setBanner({ ok: true, text: okMsg });
+      notifyToast("success", okMsg);
+      await loadAll();
+      resetBillingForm(billingProfiles.length + (editingBillingId ? 0 : 1));
     } catch (err) {
-      const msg = err instanceof Error ? err.message : "Could not save Business Profile.";
-      setBanner({ ok: false, text: msg });
-      notifyToast("error", msg);
+      const errMsg = err instanceof Error ? err.message : "Could not save billing profile.";
+      setBanner({ ok: false, text: errMsg });
+      notifyToast("error", errMsg);
     } finally {
-      setSavingBizProfile(false);
+      setSavingBilling(false);
+    }
+  };
+
+  const handleDeleteBillingProfile = async (bp: BillingProfile) => {
+    if (deletingBillingId) return;
+    setDeletingBillingId(bp.id);
+    try {
+      await api.deleteBillingProfile(bp.id);
+      const okMsg = `Deleted billing profile "${bp.profile_name}".`;
+      setBanner({ ok: true, text: okMsg });
+      notifyToast("success", okMsg);
+      if (editingBillingId === bp.id) {
+        resetBillingForm(Math.max(0, billingProfiles.length - 1));
+      }
+      await loadAll();
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : "Could not delete billing profile.";
+      setBanner({ ok: false, text: errMsg });
+      notifyToast("error", errMsg);
+    } finally {
+      setDeletingBillingId(null);
     }
   };
 
@@ -178,6 +276,7 @@ export default function SettingsPage() {
     setPerMinuteLimit(String(acct.per_minute_limit));
     setDailyLimit(String(acct.daily_limit));
     setIsDefault(acct.is_default);
+    setSmtpBillingProfileId(acct.billing_profile_id || "");
     setFieldErrors({});
     setBanner(null);
   };
@@ -249,21 +348,20 @@ export default function SettingsPage() {
         per_minute_limit: Number(perMinuteLimit),
         daily_limit: Number(dailyLimit),
         is_default: isDefault,
+        billing_profile_id: smtpBillingProfileId || null,
       };
       const saved = editingId
         ? await api.updateSmtpAccount(editingId, payload)
         : await api.createSmtpAccount(payload);
-      setBanner({
-        ok: true,
-        text: `${editingId ? "Updated" : "Saved"} SMTP account "${saved.name}" (${saved.sender_domain}). Passwords are stored encrypted and never returned.`,
-      });
+      const okMsg = `${editingId ? "Updated" : "Saved"} SMTP account "${saved.name}" (${saved.sender_domain}). Passwords are stored encrypted and never returned.`;
+      setBanner({ ok: true, text: okMsg });
+      notifyToast("success", okMsg);
       const latest = await loadAll();
       resetForm(latest.length);
     } catch (err) {
-      setBanner({
-        ok: false,
-        text: err instanceof Error ? err.message : "Could not save SMTP account.",
-      });
+      const errMsg = err instanceof Error ? err.message : "Could not save SMTP account.";
+      setBanner({ ok: false, text: errMsg });
+      notifyToast("error", errMsg);
     } finally {
       setSaving(false);
     }
@@ -482,6 +580,12 @@ export default function SettingsPage() {
                       <dd className="font-medium text-[var(--text-primary)]">
                         {acct.sent_last_minute}/{acct.per_minute_limit} per min · {acct.sent_today}/
                         {acct.daily_limit} today
+                      </dd>
+                    </div>
+                    <div className="sm:col-span-2">
+                      <dt className="text-[var(--text-secondary)]">Connected US Billing Profile</dt>
+                      <dd className="truncate font-medium text-[var(--text-primary)]">
+                        {acct.billing_profile_name || "Uses default billing profile"}
                       </dd>
                     </div>
                     <div className="sm:col-span-2">
@@ -786,6 +890,30 @@ export default function SettingsPage() {
               <p className="mt-1 text-xs text-[var(--danger)]">{fieldErrors.daily_limit}</p>
             )}
           </div>
+
+          <div className="md:col-span-2">
+            <label htmlFor="smtp-billing-profile" className="mb-1.5 block text-sm font-medium text-[var(--text-primary)]">
+              Connected US Billing Profile
+            </label>
+            <select
+              id="smtp-billing-profile"
+              value={smtpBillingProfileId}
+              onChange={(e) => setSmtpBillingProfileId(e.target.value)}
+              className="mn-select"
+            >
+              <option value="">Use default US billing profile</option>
+              {billingProfiles.map((bp) => (
+                <option key={bp.id} value={bp.id}>
+                  {bp.profile_name}
+                  {bp.business_name ? ` — ${bp.business_name}` : ""}
+                  {bp.is_default ? " (Default)" : ""}
+                </option>
+              ))}
+            </select>
+            <p className="mt-1 text-xs text-[var(--text-secondary)]">
+              Invoices sent through this SMTP account use this US billing profile&apos;s company, EIN, ACH/wire bank, and payment link details.
+            </p>
+          </div>
         </div>
 
         <label className="mt-4 inline-flex cursor-pointer items-center gap-2 text-sm text-[var(--text-primary)]">
@@ -809,153 +937,351 @@ export default function SettingsPage() {
         </div>
       </form>
 
-      {/* Business Profile & Payment Details */}
-      <form
-        onSubmit={handleSaveBusinessProfile}
-        className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-5 sm:p-6"
-      >
-        <h2 className="text-base font-semibold text-[var(--text-primary)]">
-          Business Profile &amp; Payment Details
-        </h2>
-        <p className="mt-1 text-xs text-[var(--text-secondary)]">
-          Seller tax ID and bank/UPI fields stored once and injected into templates via{" "}
-          <code>{"{{business_gstin}}"}</code>, <code>{"{{bank_name}}"}</code>,{" "}
-          <code>{"{{bank_account_number}}"}</code>, <code>{"{{bank_ifsc}}"}</code>,{" "}
-          <code>{"{{upi_id}}"}</code>, <code>{"{{payment_method}}"}</code>, and{" "}
-          <code>{"{{payment_instructions}}"}</code>. Empty fields stay blank or collapse{" "}
-          <code>data-mailnexa-optional</code> blocks.
-        </p>
-
-        <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-2">
+      {/* US Billing Profiles (Create, Edit, Delete & Connect to SMTP) */}
+      <section className="space-y-4 rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-5 sm:p-6">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <label htmlFor="bp-name" className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
-              Business name override (defaults to SMTP sender name)
-            </label>
-            <input
-              id="bp-name"
-              type="text"
-              value={bizProfile.business_name}
-              onChange={(e) => setBizProfile((p) => ({ ...p, business_name: e.target.value }))}
-              placeholder="NorthStar Cloud Pvt Ltd"
-              className="mn-input"
-            />
+            <h2 className="text-base font-semibold text-[var(--text-primary)]">
+              US Billing Profiles ({billingProfiles.length})
+            </h2>
+            <p className="mt-1 text-xs text-[var(--text-secondary)]">
+              Create, edit, and connect USA company billing details (company, phone number, address,
+              EIN, ACH/wire bank, or payment link) to one or more SMTP accounts.{" "}
+              <strong>All fields are optional</strong> — empty fields are never added to invoices.
+              Tokens: <code>{"{{business_name}}"}</code>, <code>{"{{business_phone}}"}</code>,{" "}
+              <code>{"{{business_tax_id}}"}</code>, <code>{"{{bank_name}}"}</code>,{" "}
+              <code>{"{{routing_number}}"}</code>, <code>{"{{bank_account_number}}"}</code>,{" "}
+              <code>{"{{swift_code}}"}</code>, <code>{"{{payment_link}}"}</code>.
+            </p>
           </div>
-          <div>
-            <label htmlFor="bp-email" className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
-              Business email override (defaults to SMTP sender email)
-            </label>
-            <input
-              id="bp-email"
-              type="email"
-              value={bizProfile.business_email}
-              onChange={(e) => setBizProfile((p) => ({ ...p, business_email: e.target.value }))}
-              placeholder="billing@northstar.example"
-              className="mn-input"
-            />
-          </div>
-          <div>
-            <label htmlFor="bp-gstin" className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
-              Business GSTIN / Tax ID
-            </label>
-            <input
-              id="bp-gstin"
-              type="text"
-              value={bizProfile.business_gstin}
-              onChange={(e) => setBizProfile((p) => ({ ...p, business_gstin: e.target.value }))}
-              placeholder="29ABCDE1234F1Z5"
-              className="mn-input"
-            />
-          </div>
-          <div>
-            <label htmlFor="bp-method" className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
-              Payment method
-            </label>
-            <input
-              id="bp-method"
-              type="text"
-              value={bizProfile.payment_method}
-              onChange={(e) => setBizProfile((p) => ({ ...p, payment_method: e.target.value }))}
-              placeholder="Bank Transfer / NEFT / UPI"
-              className="mn-input"
-            />
-          </div>
-          <div>
-            <label htmlFor="bp-bank" className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
-              Bank name
-            </label>
-            <input
-              id="bp-bank"
-              type="text"
-              value={bizProfile.bank_name}
-              onChange={(e) => setBizProfile((p) => ({ ...p, bank_name: e.target.value }))}
-              placeholder="HDFC Bank"
-              className="mn-input"
-            />
-          </div>
-          <div>
-            <label htmlFor="bp-acct" className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
-              Bank account number
-            </label>
-            <input
-              id="bp-acct"
-              type="text"
-              value={bizProfile.bank_account_number}
-              onChange={(e) => setBizProfile((p) => ({ ...p, bank_account_number: e.target.value }))}
-              placeholder="50200012345678"
-              className="mn-input"
-            />
-          </div>
-          <div>
-            <label htmlFor="bp-ifsc" className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
-              Bank IFSC / Routing code
-            </label>
-            <input
-              id="bp-ifsc"
-              type="text"
-              value={bizProfile.bank_ifsc}
-              onChange={(e) => setBizProfile((p) => ({ ...p, bank_ifsc: e.target.value }))}
-              placeholder="HDFC0001234"
-              className="mn-input"
-            />
-          </div>
-          <div>
-            <label htmlFor="bp-upi" className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
-              UPI ID
-            </label>
-            <input
-              id="bp-upi"
-              type="text"
-              value={bizProfile.upi_id}
-              onChange={(e) => setBizProfile((p) => ({ ...p, upi_id: e.target.value }))}
-              placeholder="northstar@okhdfcbank"
-              className="mn-input"
-            />
-          </div>
-          <div className="md:col-span-2">
-            <label htmlFor="bp-instr" className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
-              Payment instructions
-            </label>
-            <textarea
-              id="bp-instr"
-              rows={2}
-              value={bizProfile.payment_instructions}
-              onChange={(e) => setBizProfile((p) => ({ ...p, payment_instructions: e.target.value }))}
-              placeholder="Quote invoice number as payment reference."
-              className="mn-input text-sm"
-            />
-          </div>
+          {editingBillingId && (
+            <button
+              type="button"
+              onClick={() => resetBillingForm(billingProfiles.length)}
+              className="min-h-[36px] rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]"
+            >
+              + Create new billing profile
+            </button>
+          )}
         </div>
 
-        <div className="mt-4 border-t border-[var(--border-color)] pt-4">
-          <button
-            type="submit"
-            disabled={savingBizProfile}
-            className="min-h-[44px] rounded-lg bg-[var(--accent)] px-5 py-2 text-sm font-semibold text-[var(--accent-text)] hover:bg-[var(--accent-hover)] disabled:opacity-50"
-          >
-            {savingBizProfile ? "Saving…" : "Save business profile"}
-          </button>
-        </div>
-      </form>
+        {billingProfiles.length > 0 && (
+          <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+            {billingProfiles.map((bp) => (
+              <article
+                key={bp.id}
+                className="flex flex-col justify-between gap-3 rounded-lg border border-[var(--border-color)] bg-[var(--bg-subtle)] p-4 text-xs"
+              >
+                <div className="space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="font-semibold text-[var(--text-primary)]">
+                      {bp.profile_name}
+                      {bp.is_default ? (
+                        <span className="ml-2 rounded bg-[var(--bg-surface)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--accent)]">
+                          Default
+                        </span>
+                      ) : null}
+                    </h3>
+                    {bp.default_tax_label ? (
+                      <span className="text-[11px] text-[var(--text-secondary)]">
+                        Tax label: {bp.default_tax_label}
+                      </span>
+                    ) : null}
+                  </div>
+                  {(bp.business_name || bp.business_email || bp.business_phone || bp.tax_id) && (
+                    <p className="text-[var(--text-secondary)]">
+                      {[
+                        bp.business_name,
+                        bp.business_email,
+                        bp.business_phone ? `Phone: ${bp.business_phone}` : "",
+                        bp.tax_id ? `EIN: ${bp.tax_id}` : "",
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    </p>
+                  )}
+                  {(bp.payment_method || bp.bank_name || bp.routing_number || bp.bank_account_number || bp.payment_link) && (
+                    <p className="text-[var(--text-secondary)]">
+                      {[
+                        bp.payment_method,
+                        bp.bank_name,
+                        bp.routing_number ? `ABA: ${bp.routing_number}` : "",
+                        bp.bank_account_number ? `Acct: ${bp.bank_account_number}` : "",
+                        bp.payment_link,
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    </p>
+                  )}
+                  {bp.connected_smtp_names.length > 0 && (
+                    <p className="text-[var(--text-primary)]">
+                      <strong>Connected SMTPs:</strong> {bp.connected_smtp_names.join(", ")}
+                    </p>
+                  )}
+                </div>
+                <div className="flex flex-wrap gap-2 border-t border-[var(--border-color)] pt-2.5">
+                  <button
+                    type="button"
+                    onClick={() => handleStartEditBilling(bp)}
+                    className="min-h-[34px] rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] px-3 py-1 text-xs font-medium text-[var(--text-primary)] hover:opacity-90"
+                  >
+                    Edit billing
+                  </button>
+                  <button
+                    type="button"
+                    disabled={deletingBillingId === bp.id}
+                    onClick={() => handleDeleteBillingProfile(bp)}
+                    className="min-h-[34px] rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] px-3 py-1 text-xs font-medium text-[var(--danger)] hover:bg-[var(--danger-bg)] disabled:opacity-50"
+                  >
+                    Delete
+                  </button>
+                </div>
+              </article>
+            ))}
+          </div>
+        )}
+
+        <form onSubmit={handleSaveBillingProfile} noValidate className="space-y-4 border-t border-[var(--border-color)] pt-4">
+          <h3 className="text-sm font-semibold text-[var(--text-primary)]">
+            {editingBillingId ? "Edit US Billing Profile" : "Add US Billing Profile (all fields optional)"}
+          </h3>
+
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+            <div>
+              <label htmlFor="bp-profile-name" className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
+                Profile label (optional)
+              </label>
+              <input
+                id="bp-profile-name"
+                type="text"
+                value={billingForm.profile_name}
+                onChange={(e) => setBillingForm((p) => ({ ...p, profile_name: e.target.value }))}
+                placeholder="NorthStar LLC — US Billing"
+                className="mn-input"
+              />
+            </div>
+            <div>
+              <label htmlFor="bp-tax-label" className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
+                Default tax label
+              </label>
+              <input
+                id="bp-tax-label"
+                type="text"
+                value={billingForm.default_tax_label}
+                onChange={(e) => setBillingForm((p) => ({ ...p, default_tax_label: e.target.value }))}
+                placeholder="Sales Tax"
+                className="mn-input"
+              />
+            </div>
+            <div>
+              <label htmlFor="bp-name" className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
+                Company / Business legal name
+              </label>
+              <input
+                id="bp-name"
+                type="text"
+                value={billingForm.business_name}
+                onChange={(e) => setBillingForm((p) => ({ ...p, business_name: e.target.value }))}
+                placeholder="NorthStar Cloud Inc."
+                className="mn-input"
+              />
+            </div>
+            <div>
+              <label htmlFor="bp-email" className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
+                Billing reply-to / email
+              </label>
+              <input
+                id="bp-email"
+                type="email"
+                value={billingForm.business_email}
+                onChange={(e) => setBillingForm((p) => ({ ...p, business_email: e.target.value }))}
+                placeholder="billing@northstarcloud.com"
+                className="mn-input"
+              />
+            </div>
+            <div>
+              <label htmlFor="bp-phone" className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
+                Phone number (optional)
+              </label>
+              <input
+                id="bp-phone"
+                type="text"
+                value={billingForm.business_phone}
+                onChange={(e) => setBillingForm((p) => ({ ...p, business_phone: e.target.value }))}
+                placeholder="+1 (415) 555-0192"
+                className="mn-input"
+              />
+            </div>
+            <div>
+              <label htmlFor="bp-tax-id" className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
+                Federal EIN / Tax ID
+              </label>
+              <input
+                id="bp-tax-id"
+                type="text"
+                value={billingForm.tax_id}
+                onChange={(e) => setBillingForm((p) => ({ ...p, tax_id: e.target.value }))}
+                placeholder="84-1234567"
+                className="mn-input"
+              />
+            </div>
+            <div className="md:col-span-2">
+              <label htmlFor="bp-address" className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
+                US Business address (Street, City, State ZIP)
+              </label>
+              <textarea
+                id="bp-address"
+                rows={2}
+                value={billingForm.business_address}
+                onChange={(e) => setBillingForm((p) => ({ ...p, business_address: e.target.value }))}
+                placeholder={"548 Market St, Suite 42000\nSan Francisco, CA 94104"}
+                className="mn-input text-sm"
+              />
+            </div>
+            <div>
+              <label htmlFor="bp-method" className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
+                Accepted payment methods
+              </label>
+              <input
+                id="bp-method"
+                type="text"
+                value={billingForm.payment_method}
+                onChange={(e) => setBillingForm((p) => ({ ...p, payment_method: e.target.value }))}
+                placeholder="ACH / Wire Transfer / Check / Card"
+                className="mn-input"
+              />
+            </div>
+            <div>
+              <label htmlFor="bp-bank" className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
+                US Bank name
+              </label>
+              <input
+                id="bp-bank"
+                type="text"
+                value={billingForm.bank_name}
+                onChange={(e) => setBillingForm((p) => ({ ...p, bank_name: e.target.value }))}
+                placeholder="Chase Bank"
+                className="mn-input"
+              />
+            </div>
+            <div>
+              <label htmlFor="bp-routing" className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
+                ABA Routing number
+              </label>
+              <input
+                id="bp-routing"
+                type="text"
+                value={billingForm.routing_number}
+                onChange={(e) => setBillingForm((p) => ({ ...p, routing_number: e.target.value }))}
+                placeholder="021000021"
+                className="mn-input"
+              />
+            </div>
+            <div>
+              <label htmlFor="bp-acct" className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
+                Bank account number
+              </label>
+              <input
+                id="bp-acct"
+                type="text"
+                value={billingForm.bank_account_number}
+                onChange={(e) => setBillingForm((p) => ({ ...p, bank_account_number: e.target.value }))}
+                placeholder="1234567890"
+                className="mn-input"
+              />
+            </div>
+            <div>
+              <label htmlFor="bp-swift" className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
+                SWIFT / BIC (optional for international wires)
+              </label>
+              <input
+                id="bp-swift"
+                type="text"
+                value={billingForm.swift_code}
+                onChange={(e) => setBillingForm((p) => ({ ...p, swift_code: e.target.value }))}
+                placeholder="CHASUS33"
+                className="mn-input"
+              />
+            </div>
+            <div>
+              <label htmlFor="bp-link" className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
+                Payment URL / Zelle ID
+              </label>
+              <input
+                id="bp-link"
+                type="text"
+                value={billingForm.payment_link}
+                onChange={(e) => setBillingForm((p) => ({ ...p, payment_link: e.target.value }))}
+                placeholder="https://pay.northstarcloud.com"
+                className="mn-input"
+              />
+            </div>
+            <div className="md:col-span-2">
+              <label htmlFor="bp-instr" className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
+                Remittance / Payment instructions
+              </label>
+              <textarea
+                id="bp-instr"
+                rows={2}
+                value={billingForm.payment_instructions}
+                onChange={(e) => setBillingForm((p) => ({ ...p, payment_instructions: e.target.value }))}
+                placeholder="Please reference your invoice number on ACH/wire memo. Make checks payable to NorthStar Cloud Inc."
+                className="mn-input text-sm"
+              />
+            </div>
+          </div>
+
+          {accounts.length > 0 && (
+            <div className="space-y-2 rounded-lg border border-[var(--border-color)] bg-[var(--bg-subtle)] p-3">
+              <p className="text-xs font-semibold text-[var(--text-primary)]">
+                Connect to SMTP accounts:
+              </p>
+              <div className="flex flex-wrap gap-3">
+                {accounts.map((acct) => (
+                  <label
+                    key={acct.id}
+                    className="inline-flex cursor-pointer items-center gap-2 text-xs text-[var(--text-primary)]"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={billingForm.smtp_account_ids.includes(acct.id)}
+                      onChange={() => handleToggleBillingSmtp(acct.id)}
+                      className="h-4 w-4 accent-[var(--accent)]"
+                    />
+                    <span>
+                      {acct.name} ({acct.sender_email})
+                    </span>
+                  </label>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-[var(--text-primary)]">
+            <input
+              type="checkbox"
+              checked={billingForm.is_default}
+              onChange={(e) => setBillingForm((p) => ({ ...p, is_default: e.target.checked }))}
+              className="h-4 w-4 accent-[var(--accent)]"
+            />
+            <span>Set as default US billing profile</span>
+          </label>
+
+          <div className="flex flex-wrap gap-3 pt-2">
+            <button
+              type="submit"
+              disabled={savingBilling}
+              className="min-h-[44px] rounded-lg bg-[var(--accent)] px-5 py-2 text-sm font-semibold text-[var(--accent-text)] hover:bg-[var(--accent-hover)] disabled:opacity-50"
+            >
+              {savingBilling
+                ? "Saving…"
+                : editingBillingId
+                ? "Save billing profile"
+                : "Create US billing profile"}
+            </button>
+          </div>
+        </form>
+      </section>
 
       {/* CSV Upload of SMTP accounts */}
       <section className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-5 sm:p-6">

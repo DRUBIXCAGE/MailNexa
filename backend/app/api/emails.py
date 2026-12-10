@@ -5,7 +5,7 @@ import io
 import uuid
 from datetime import date, datetime, time, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, Response, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Response, status
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session, joinedload
 
@@ -14,11 +14,19 @@ from app.core.database import get_db
 from app.models.email_job import EmailJob
 from app.models.order import Order
 from app.models.smtp_account import SmtpAccount
-from app.schemas.emails import EmailJobOut, ResendHistoryIn, SendBatchIn, SendBatchOut, SendTestEmailIn
+from app.schemas.emails import (
+    DispatchQueuedOut,
+    EmailJobOut,
+    ResendHistoryIn,
+    SendBatchIn,
+    SendBatchOut,
+    SendTestEmailIn,
+)
 from app.services.send_service import (
     SmtpNotConfiguredError,
     create_send_batch,
-    dispatch_batch_outbox,
+    dispatch_batch_outbox_smart,
+    flush_stuck_queued_jobs,
     resend_from_history,
     send_test_email_to_self,
 )
@@ -201,9 +209,19 @@ def export_email_history_csv(
     )
 
 
+@router.post("/dispatch-queued", response_model=DispatchQueuedOut)
+def dispatch_queued_emails(
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+) -> DispatchQueuedOut:
+    res = flush_stuck_queued_jobs(db, background_tasks=background_tasks, limit=100)
+    return DispatchQueuedOut(**res)
+
+
 @router.post("/{job_id}/resend", response_model=EmailJobOut)
 def resend_email_history_item(
     job_id: uuid.UUID,
+    background_tasks: BackgroundTasks,
     payload: ResendHistoryIn | None = None,
     db: Session = Depends(get_db),
 ) -> EmailJobOut:
@@ -216,10 +234,7 @@ def resend_email_history_item(
     except (SmtpNotConfiguredError, CryptoConfigurationError, SecretDecryptionError, ValueError) as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
-    try:
-        dispatch_batch_outbox(db)
-    except Exception:
-        pass
+    dispatch_batch_outbox_smart(db, background_tasks=background_tasks, limit=20)
 
     refreshed = (
         db.execute(
@@ -236,6 +251,7 @@ def resend_email_history_item(
 @router.post("/send-batch", response_model=SendBatchOut)
 def send_invoice_batch(
     payload: SendBatchIn,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
 ) -> SendBatchOut:
     try:
@@ -254,10 +270,7 @@ def send_invoice_batch(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
     if not already_submitted:
-        try:
-            dispatch_batch_outbox(db)
-        except Exception:
-            pass
+        dispatch_batch_outbox_smart(db, background_tasks=background_tasks, limit=100)
 
     jobs = list(
         db.execute(

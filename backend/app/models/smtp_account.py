@@ -44,6 +44,9 @@ class SmtpAccount(Base):
     paused_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     cooling_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     is_default: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    billing_profile_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("billing_profiles.id", ondelete="SET NULL"), nullable=True, index=True
+    )
 
     last_test_status: Mapped[str | None] = mapped_column(String(20), nullable=True)
     last_test_message: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -54,6 +57,9 @@ class SmtpAccount(Base):
         DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
     )
 
+    billing_profile: Mapped["BillingProfile | None"] = relationship(
+        "BillingProfile", back_populates="smtp_accounts"
+    )
     audit_logs: Mapped[list["AccountAuditLog"]] = relationship(
         "AccountAuditLog",
         back_populates="account",

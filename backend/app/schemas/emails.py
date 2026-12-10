@@ -62,6 +62,13 @@ class ResendHistoryIn(BaseModel):
     idempotency_key: str | None = Field(default=None, min_length=8, max_length=128)
 
 
+class DispatchQueuedOut(BaseModel):
+    queued_found: int
+    dispatched: int
+    mode: str
+    detail: str
+
+
 class SmtpAccountSendoutOut(BaseModel):
     id: uuid.UUID
     name: str

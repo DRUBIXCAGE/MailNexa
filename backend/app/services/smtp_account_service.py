@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import get_app_settings
 from app.core.crypto import CryptoConfigurationError, SecretDecryptionError, decrypt_secret, encrypt_secret
+from app.models.billing_profile import BillingProfile
 from app.models.email_job import EmailJob
 from app.models.settings import Settings
 from app.models.smtp_account import AccountAuditLog, SmtpAccount, SmtpAccountImportBatch
@@ -138,11 +139,17 @@ def create_smtp_account(
     per_minute_limit: int,
     daily_limit: int,
     is_default: bool = False,
+    billing_profile_id: uuid.UUID | None = None,
 ) -> SmtpAccount:
     app_settings = get_app_settings()
     resolved_host = resolve_account_host(provider, smtp_host, aws_region)
     if not resolved_host:
         raise ValueError("SMTP host is required (or specify AWS region for Amazon SES).")
+
+    if billing_profile_id is not None:
+        bp = db.execute(select(BillingProfile).where(BillingProfile.id == billing_profile_id)).scalar_one_or_none()
+        if bp is None:
+            raise ValueError("Selected billing profile was not found.")
 
     enc_pw = ""
     if password:
@@ -169,6 +176,7 @@ def create_smtp_account(
         daily_limit=max(1, daily_limit),
         status="ACTIVE",
         is_default=is_default,
+        billing_profile_id=billing_profile_id,
     )
     db.add(account)
     db.flush()
@@ -200,11 +208,17 @@ def update_smtp_account(
     per_minute_limit: int,
     daily_limit: int,
     is_default: bool = False,
+    billing_profile_id: uuid.UUID | None = None,
 ) -> SmtpAccount:
     app_settings = get_app_settings()
     resolved_host = resolve_account_host(provider, smtp_host, aws_region)
     if not resolved_host:
         raise ValueError("SMTP host is required (or specify AWS region for Amazon SES).")
+
+    if billing_profile_id is not None:
+        bp = db.execute(select(BillingProfile).where(BillingProfile.id == billing_profile_id)).scalar_one_or_none()
+        if bp is None:
+            raise ValueError("Selected billing profile was not found.")
 
     clean_email = sender_email.strip().lower()
     if is_default and not account.is_default:
@@ -226,6 +240,7 @@ def update_smtp_account(
     account.per_minute_limit = max(1, per_minute_limit)
     account.daily_limit = max(1, daily_limit)
     account.is_default = is_default
+    account.billing_profile_id = billing_profile_id
 
     record_account_audit(
         db,

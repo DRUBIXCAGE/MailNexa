@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import os
 import tempfile
 from functools import lru_cache
@@ -49,3 +50,16 @@ class AppSettings(BaseSettings):
 @lru_cache(maxsize=1)
 def get_app_settings() -> AppSettings:
     return AppSettings()
+
+
+def configure_app_logging() -> None:
+    """Ensure structured INFO logs for app.* appear in uvicorn (api) and celery (worker) logs."""
+    app_logger = logging.getLogger("app")
+    if not app_logger.handlers:
+        handler = logging.StreamHandler()
+        handler.setFormatter(
+            logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s")
+        )
+        app_logger.addHandler(handler)
+    app_logger.setLevel(logging.INFO)
+    app_logger.propagate = False

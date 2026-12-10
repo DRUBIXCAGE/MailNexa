@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.core.crypto import CryptoConfigurationError, SecretDecryptionError
 from app.core.database import get_db
+from app.models.billing_profile import BillingProfile
 from app.models.settings import Settings
 from app.models.smtp_account import AccountAuditLog, SmtpAccount, SmtpAccountImportBatch
 from app.modules.providers import PROVIDER_CATALOG, get_provider_preset
@@ -43,6 +44,11 @@ def _to_account_out(acct: SmtpAccount, db: Session) -> SmtpAccountOut:
     sent_total, accepted_total, failed_total = get_account_sendout_stats(db, acct.id)
     preset = get_provider_preset(acct.provider)
     has_pw = bool(acct.encrypted_password)
+    bp_name: str | None = None
+    if acct.billing_profile_id is not None:
+        bp_name = db.execute(
+            select(BillingProfile.profile_name).where(BillingProfile.id == acct.billing_profile_id)
+        ).scalar_one_or_none()
     return SmtpAccountOut(
         id=acct.id,
         name=acct.name,
@@ -69,6 +75,8 @@ def _to_account_out(acct: SmtpAccount, db: Session) -> SmtpAccountOut:
         paused_reason=acct.paused_reason,
         cooling_until=acct.cooling_until,
         is_default=acct.is_default,
+        billing_profile_id=acct.billing_profile_id,
+        billing_profile_name=bp_name,
         last_test_status=acct.last_test_status,
         last_test_message=acct.last_test_message,
         last_tested_at=acct.last_tested_at,
@@ -144,6 +152,7 @@ def create_smtp_account_endpoint(payload: SmtpAccountIn, db: Session = Depends(g
             per_minute_limit=payload.per_minute_limit,
             daily_limit=payload.daily_limit,
             is_default=payload.is_default,
+            billing_profile_id=payload.billing_profile_id,
         )
     except CryptoConfigurationError as exc:
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(exc)) from exc
@@ -178,6 +187,7 @@ def update_smtp_account_endpoint(
             per_minute_limit=payload.per_minute_limit,
             daily_limit=payload.daily_limit,
             is_default=payload.is_default,
+            billing_profile_id=payload.billing_profile_id,
         )
     except CryptoConfigurationError as exc:
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(exc)) from exc

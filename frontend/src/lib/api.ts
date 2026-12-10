@@ -1,6 +1,8 @@
 import type {
   AccountAuditLog,
   AutomationOverview,
+  BillingProfile,
+  BillingProfilePayload,
   BounceMailbox,
   BouncePollResult,
   BulkCancelResult,
@@ -8,6 +10,7 @@ import type {
   CreateInvoiceVersionPayload,
   DashboardSummary,
   DeliverabilitySummary,
+  DispatchQueuedResult,
   EmailBodySettings,
   EmailJob,
   ImapSecurityMode,
@@ -38,6 +41,7 @@ import type {
   SmtpTestResult,
   SuppressionEntry,
   SuppressionPageData,
+  SystemHealthResponse,
   TemplateFieldMapping,
   TemplateFont,
   TemplatesPageData,
@@ -106,6 +110,10 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
+  getHealth(): Promise<SystemHealthResponse> {
+    return request<SystemHealthResponse>("/api/health");
+  },
+
   recheckRendererHealth(): Promise<RendererHealth> {
     return request<RendererHealth>("/api/health/renderer", { method: "POST" });
   },
@@ -128,6 +136,30 @@ export const api = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     });
+  },
+
+  listBillingProfiles(): Promise<BillingProfile[]> {
+    return request<BillingProfile[]>("/api/billing-profiles");
+  },
+
+  createBillingProfile(payload: BillingProfilePayload): Promise<BillingProfile> {
+    return request<BillingProfile>("/api/billing-profiles", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  },
+
+  updateBillingProfile(profileId: string, payload: BillingProfilePayload): Promise<BillingProfile> {
+    return request<BillingProfile>(`/api/billing-profiles/${profileId}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async deleteBillingProfile(profileId: string): Promise<void> {
+    await rawFetch(`/api/billing-profiles/${profileId}`, { method: "DELETE" });
   },
 
   saveSmtpSettings(payload: {
@@ -380,6 +412,12 @@ export const api = {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({}),
+    });
+  },
+
+  dispatchQueuedEmails(): Promise<DispatchQueuedResult> {
+    return request<DispatchQueuedResult>("/api/emails/dispatch-queued", {
+      method: "POST",
     });
   },
 

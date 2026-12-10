@@ -175,6 +175,21 @@ def build_invoice_email_message(
         for item in order.items
     )
 
+    biz = business_profile or {}
+    biz_sig_parts: list[str] = []
+    if (biz.get("business_name") or "").strip():
+        biz_sig_parts.append((biz.get("business_name") or "").strip())
+    elif sender_name or sender_email:
+        biz_sig_parts.append(sender_name or sender_email)
+    if (biz.get("business_phone") or "").strip():
+        biz_sig_parts.append(f"Phone: {(biz.get('business_phone') or '').strip()}")
+    if (biz.get("business_email") or "").strip():
+        biz_sig_parts.append((biz.get("business_email") or "").strip())
+    if (biz.get("business_address") or "").strip():
+        biz_sig_parts.append((biz.get("business_address") or "").strip())
+    sig_plain = "\n".join(biz_sig_parts) if biz_sig_parts else (sender_name or sender_email)
+    sig_html = "<br>".join(sig_plain.splitlines())
+
     plain_body = (
         f"Hello {order.customer.name},\n\n"
         f"Please find your invoice attached.\n\n"
@@ -182,7 +197,7 @@ def build_invoice_email_message(
         f"Invoice Number: {invoice.invoice_number}\n"
         f"Total: {total_str}\n\n"
         f"Items:\n{items_plain}\n\n"
-        f"Regards,\n{sender_name or sender_email}\n"
+        f"Regards,\n{sig_plain}\n"
     )
 
     items_html = "".join(
@@ -224,7 +239,7 @@ def build_invoice_email_message(
         </thead>
         <tbody>{items_html}</tbody>
       </table>
-      <p style="margin:0;color:#475569;font-size:13px;">Regards,<br>{sender_name or sender_email}</p>
+      <p style="margin:0;color:#475569;font-size:13px;">Regards,<br>{sig_html}</p>
     </div>
   </body>
 </html>"""

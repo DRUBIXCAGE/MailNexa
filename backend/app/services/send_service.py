@@ -1,12 +1,16 @@
 from __future__ import annotations
 
+import logging
+import threading
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Any
 
-from sqlalchemy import select
+import redis
+from sqlalchemy import or_, select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.core.config import get_app_settings
 from app.core.crypto import CryptoConfigurationError, SecretDecryptionError, decrypt_secret
@@ -16,14 +20,15 @@ from app.models.email_job import EmailJob, SendBatch
 from app.models.import_batch import ImportBatch
 from app.models.invoice import Invoice
 from app.models.order import Order
+from app.models.reliability import Outbox
 from app.models.settings import Settings
 from app.models.smtp_account import SmtpAccount
 from app.models.templates import TemplateFont
 from app.modules.queue.outbox import dispatch_pending_outbox, enqueue_outbox_event
 from app.modules.templates.html_engine import (
     TemplateRenderError,
-    business_profile_from_settings,
     render_pdf_first_page_png,
+    resolve_business_profile,
 )
 from app.modules.templates.renderer import render_invoice_pdf_to_temp_for_order, resolve_render_target
 from app.services.invoice_pdf_service import (
@@ -40,6 +45,8 @@ from app.services.smtp_service import (
 )
 
 ELIGIBLE_SEND_STATUSES = ("PENDING",)
+
+logger = logging.getLogger(__name__)
 
 
 class SmtpNotConfiguredError(RuntimeError):
@@ -115,13 +122,13 @@ def create_send_batch(
     query = (
         select(Order)
         .join(Invoice, Invoice.order_id == Order.id)
-        .options(joinedload(Order.customer), joinedload(Order.invoice))
+        .options(selectinload(Order.customer), selectinload(Order.invoice))
         .where(
             Invoice.send_status.in_(ELIGIBLE_SEND_STATUSES),
             Order.status != "CANCELLED",
         )
         .order_by(Order.created_at.asc())
-        .with_for_update()
+        .with_for_update(of=Order)
     )
     if order_ids is not None:
         if not order_ids:
@@ -199,6 +206,20 @@ def create_send_batch(
         )
         db.add(job)
         db.flush()
+        created_jobs.append(job)
+        logger.info(
+            "job_created batch_id=%s job_id=%s order=%s recipient=%s state=%s",
+            batch.id,
+            job.id,
+            order.order_number,
+            job.recipient,
+            job.state,
+        )
+
+    now_utc = datetime.now(timezone.utc)
+    base_utc = now_utc - timedelta(milliseconds=len(created_jobs) + 1)
+    written_outbox = 0
+    for idx, job in enumerate(created_jobs):
         enqueue_outbox_event(
             db,
             aggregate="email_job",
@@ -206,11 +227,18 @@ def create_send_batch(
             event_type="send_invoice",
             idempotency_key="send_attempt_1",
             payload={"job_id": str(job.id), "purpose": "send_attempt_1"},
+            available_at=base_utc + timedelta(microseconds=idx),
         )
-        created_jobs.append(job)
+        written_outbox += 1
 
     db.commit()
     db.refresh(batch)
+    logger.info(
+        "outbox_rows_committed batch_id=%s count=%d status=pending available_at=%s",
+        batch.id,
+        written_outbox,
+        now_utc.isoformat(),
+    )
     return batch, False
 
 
@@ -219,6 +247,190 @@ def dispatch_batch_outbox(db: Session) -> int:
     from app.modules.queue.tasks import dispatch_outbox_record
 
     return dispatch_pending_outbox(db, dispatch_outbox_record, limit=100)
+
+
+def is_celery_worker_ready() -> tuple[bool, str]:
+    """Return (ready, reason) verifying both Redis broker and at least one live Celery worker."""
+    app_settings = get_app_settings()
+    if app_settings.celery_task_always_eager:
+        return True, "Inline eager mode active"
+
+    try:
+        client = redis.Redis.from_url(app_settings.redis_url, socket_connect_timeout=0.35, socket_timeout=0.35)
+        try:
+            if not client.ping():
+                return False, "Redis ping returned false"
+        finally:
+            client.close()
+    except Exception as exc:
+        return False, f"Redis unreachable ({exc})"
+
+    try:
+        from app.modules.queue.celery_app import celery_app
+
+        replies = celery_app.control.inspect(timeout=0.5).ping() or {}
+        if replies:
+            return True, f"{len(replies)} Celery worker(s) active"
+        return False, "No Celery worker responded to ping"
+    except Exception as exc:
+        return False, f"Celery worker check failed ({exc})"
+
+
+def dispatch_batch_outbox_smart(
+    db: Session,
+    *,
+    background_tasks: Any | None = None,
+    limit: int = 100,
+    allow_background_fallback: bool = False,
+) -> dict[str, Any]:
+    """Leave outbox rows pending (dispatched_at=NULL) for sweep_outbox_and_leases in non-eager mode.
+
+    - In eager mode (CELERY_TASK_ALWAYS_EAGER=true): runs inline immediately.
+    - In production (CELERY_TASK_ALWAYS_EAGER=false, default Send invoices): leaves rows
+      status='pending', dispatched_at=NULL so sweep_outbox_and_leases is the sole dispatcher.
+    - When allow_background_fallback=True (manual Process queued now): tries Celery sweep first,
+      or falls back to FastAPI BackgroundTasks if Redis/Celery worker is down.
+    """
+    app_settings = get_app_settings()
+    if app_settings.celery_task_always_eager:
+        dispatched = dispatch_batch_outbox(db)
+        return {"dispatched": dispatched, "mode": "eager", "detail": "Inline eager mode active"}
+
+    from app.modules.queue.tasks import dispatch_outbox_record
+
+    if not allow_background_fallback:
+        logger.info(
+            "outbox_queued_for_sweep mode=sole_sweep dispatched_at=NULL"
+        )
+        return {
+            "dispatched": 0,
+            "mode": "pending_sweep",
+            "detail": "Outbox rows saved with dispatched_at=NULL for sweep_outbox_and_leases.",
+        }
+
+    ready, reason = is_celery_worker_ready()
+    if ready:
+        dispatched = dispatch_pending_outbox(db, dispatch_outbox_record, limit=limit)
+        if dispatched > 0:
+            return {"dispatched": dispatched, "mode": "celery", "detail": reason}
+
+    from app.modules.queue.worker_service import run_outbox_jobs_fallback
+
+    fallback_items: list[tuple[str, str]] = []
+
+    def _collect_for_background(row: Outbox) -> None:
+        if row.event_type != "send_invoice":
+            return
+        payload = row.payload or {}
+        job_id = str(payload.get("job_id") or row.aggregate_id)
+        purpose = str(payload.get("purpose") or row.idempotency_key or "send_attempt_1")
+        fallback_items.append((job_id, purpose))
+
+    dispatched = dispatch_pending_outbox(
+        db,
+        _collect_for_background,
+        limit=limit,
+        respect_dispatch_after=True,
+    )
+    if fallback_items:
+        logger.warning(
+            "Celery/Redis unavailable (%s); running %d queued email job(s) via background fallback.",
+            reason,
+            len(fallback_items),
+        )
+        if background_tasks is not None and hasattr(background_tasks, "add_task"):
+            background_tasks.add_task(run_outbox_jobs_fallback, fallback_items)
+        else:
+            threading.Thread(
+                target=run_outbox_jobs_fallback,
+                args=(fallback_items,),
+                daemon=True,
+            ).start()
+
+    return {
+        "dispatched": dispatched,
+        "mode": "background_fallback" if fallback_items else ("celery" if ready else "background_fallback"),
+        "detail": reason,
+    }
+
+
+def flush_stuck_queued_jobs(
+    db: Session,
+    *,
+    background_tasks: Any | None = None,
+    limit: int = 100,
+) -> dict[str, Any]:
+    """Re-dispatch due QUEUED jobs whose worker task was missed or stuck while worker/Redis was offline."""
+    now = datetime.now(timezone.utc)
+    queued_jobs = list(
+        db.execute(
+            select(EmailJob)
+            .where(
+                EmailJob.state == "QUEUED",
+                or_(EmailJob.next_attempt_at.is_(None), EmailJob.next_attempt_at <= now),
+            )
+            .order_by(EmailJob.queued_at.asc())
+            .limit(limit)
+        ).scalars()
+    )
+    if not queued_jobs:
+        return {
+            "queued_found": 0,
+            "dispatched": 0,
+            "mode": "none",
+            "detail": "No due QUEUED jobs waiting.",
+        }
+
+    for job in queued_jobs:
+        latest_outbox = db.execute(
+            select(Outbox)
+            .where(
+                Outbox.aggregate == "email_job",
+                Outbox.aggregate_id == str(job.id),
+                Outbox.event_type == "send_invoice",
+            )
+            .order_by(Outbox.created_at.desc())
+        ).scalars().first()
+
+        if latest_outbox is None:
+            enqueue_outbox_event(
+                db,
+                aggregate="email_job",
+                aggregate_id=str(job.id),
+                event_type="send_invoice",
+                idempotency_key="send_attempt_1",
+                payload={"job_id": str(job.id), "purpose": "send_attempt_1"},
+                available_at=now,
+            )
+        else:
+            avail = latest_outbox.available_at
+            if avail.tzinfo is None:
+                avail = avail.replace(tzinfo=timezone.utc)
+            else:
+                avail = avail.astimezone(timezone.utc)
+            if latest_outbox.status != "pending" or latest_outbox.dispatched_at is not None or avail > now:
+                latest_outbox.status = "pending"
+                latest_outbox.dispatched_at = None
+                latest_outbox.available_at = now
+                if latest_outbox.payload and "dispatch_after" in latest_outbox.payload:
+                    cleaned_payload = dict(latest_outbox.payload)
+                    cleaned_payload.pop("dispatch_after", None)
+                    cleaned_payload.pop("countdown", None)
+                    latest_outbox.payload = cleaned_payload
+
+    db.commit()
+    res = dispatch_batch_outbox_smart(
+        db,
+        background_tasks=background_tasks,
+        limit=limit,
+        allow_background_fallback=True,
+    )
+    return {
+        "queued_found": len(queued_jobs),
+        "dispatched": int(res.get("dispatched", 0)),
+        "mode": str(res.get("mode", "celery")),
+        "detail": str(res.get("detail", "")),
+    }
 
 
 def process_send_batch(batch_id: uuid.UUID) -> None:
@@ -292,7 +504,7 @@ def _process_single_job(job_id: uuid.UUID, *, base_temp_dir: Path) -> None:
                 use_active_template=batch_use_active,
                 output_format_override=batch_output_override,
             )
-            biz_profile = business_profile_from_settings(settings_row)
+            biz_profile = resolve_business_profile(db, order=job.order, settings_row=settings_row)
             job_dir, pdf_path, pdf_bytes, tpl_ver_id, resolved_output = render_invoice_pdf_to_temp_for_order(
                 job.order,
                 job.invoice,
@@ -454,6 +666,7 @@ def resend_from_history(
         max_attempts=get_app_settings().default_max_attempts,
         state="QUEUED",
     )
+    now_utc = datetime.now(timezone.utc)
     db.add(new_job)
     db.flush()
     enqueue_outbox_event(
@@ -463,6 +676,7 @@ def resend_from_history(
         event_type="send_invoice",
         idempotency_key="send_attempt_1",
         payload={"job_id": str(new_job.id), "purpose": "send_attempt_1"},
+        available_at=now_utc,
     )
     record_order_audit(
         db,
@@ -475,6 +689,12 @@ def resend_from_history(
     )
     db.commit()
     db.refresh(new_job)
+    logger.info(
+        "outbox_rows_committed batch_id=%s count=1 status=pending available_at=%s job_id=%s",
+        batch.id,
+        now_utc.isoformat(),
+        new_job.id,
+    )
     return new_job
 
 

@@ -50,8 +50,9 @@ def generate_invoice_pdf_bytes(
     *,
     sender_name: str,
     sender_email: str,
+    business_profile: dict[str, str] | None = None,
 ) -> bytes:
-    """Render the clean Stage 1 invoice PDF strictly in memory."""
+    """Render the clean default invoice PDF strictly in memory, omitting any empty optional fields."""
     buffer = io.BytesIO()
     width, height = LETTER
     c = canvas.Canvas(buffer, pagesize=LETTER)
@@ -59,21 +60,44 @@ def generate_invoice_pdf_bytes(
 
     margin = 0.7 * inch
     usable_width = width - (2 * margin)
+    biz = business_profile or {}
 
     # Top accent bar
     c.setFillColor(colors.HexColor("#2563EB"))
     c.rect(0, height - 10, width, 10, stroke=0, fill=1)
 
-    # Header: brand badge + sender info on left, INVOICE title on right
+    # Header: brand badge + optional seller business info on left (omit empty fields)
     badge = _build_brand_badge()
     c.drawImage(badge, margin, height - 1.25 * inch, width=40, height=40, mask="auto")
 
-    c.setFillColor(colors.HexColor("#0F172A"))
-    c.setFont("Helvetica-Bold", 15)
-    c.drawString(margin + 52, height - 0.92 * inch, (sender_name or "")[:48])
+    biz_name = (biz.get("business_name") or sender_name or "").strip()
+    biz_email = (biz.get("business_email") or sender_email or "").strip()
+    biz_phone = (biz.get("business_phone") or "").strip()
+    biz_tax_id = (biz.get("business_tax_id") or biz.get("business_gstin") or "").strip()
+    biz_addr = (biz.get("business_address") or "").strip()
+
+    left_y = height - 0.92 * inch
+    if biz_name:
+        c.setFillColor(colors.HexColor("#0F172A"))
+        c.setFont("Helvetica-Bold", 15)
+        c.drawString(margin + 52, left_y, biz_name[:48])
+        left_y -= 15
+
     c.setFillColor(colors.HexColor("#475569"))
-    c.setFont("Helvetica", 9.5)
-    c.drawString(margin + 52, height - 1.12 * inch, sender_email or "")
+    c.setFont("Helvetica", 9.0)
+    if biz_email:
+        c.drawString(margin + 52, left_y, biz_email[:60])
+        left_y -= 12
+    if biz_phone:
+        c.drawString(margin + 52, left_y, f"Phone: {biz_phone[:45]}")
+        left_y -= 12
+    if biz_tax_id:
+        c.drawString(margin + 52, left_y, f"EIN / Tax ID: {biz_tax_id[:45]}")
+        left_y -= 12
+    if biz_addr:
+        for addr_line in [ln.strip() for ln in biz_addr.splitlines() if ln.strip()][:3]:
+            c.drawString(margin + 52, left_y, addr_line[:60])
+            left_y -= 12
 
     c.setFillColor(colors.HexColor("#0F172A"))
     c.setFont("Helvetica-Bold", 22)
@@ -88,48 +112,74 @@ def generate_invoice_pdf_bytes(
     c.drawRightString(width - margin, height - 1.35 * inch, f"Order ID: {order.order_number or invoice.invoice_number}")
     c.drawRightString(width - margin, height - 1.52 * inch, f"Issued: {issue_str}")
 
+    divider_y = min(left_y - 8, height - 1.75 * inch)
     # Divider
     c.setStrokeColor(colors.HexColor("#E2E8F0"))
     c.setLineWidth(1)
-    c.line(margin, height - 1.75 * inch, width - margin, height - 1.75 * inch)
+    c.line(margin, divider_y, width - margin, divider_y)
 
-    # Bill To & Order Details
-    y_cursor = height - 2.05 * inch
+    # Bill To & Order Details (omit empty fields)
+    section_top = divider_y - 22
     c.setFillColor(colors.HexColor("#64748B"))
     c.setFont("Helvetica-Bold", 8.5)
-    c.drawString(margin, y_cursor, "BILL TO")
-    c.drawString(width / 2 + 10, y_cursor, "ORDER DETAILS")
+    c.drawString(margin, section_top, "BILL TO")
+    c.drawString(width / 2 + 10, section_top, "ORDER DETAILS")
 
-    y_cursor -= 16
     curr = (order.currency or invoice.currency or "USD").strip().upper() or "USD"
-    cust_name = (order.customer.name or "").strip() if order.customer else ""
-    cust_name = cust_name or "Customer"
-    cust_email = (order.customer.email or "").strip() if order.customer else ""
+    cust = order.customer
+    cust_name = ((cust.name if cust else "") or "").strip() or "Customer"
+    cust_company = (getattr(order, "customer_company", None) or (getattr(cust, "company", None) if cust else "") or "").strip()
+    cust_email = ((cust.email if cust else "") or "").strip()
+    cust_phone = (getattr(order, "customer_phone", None) or (getattr(cust, "phone", None) if cust else "") or "").strip()
+    cust_tax_id = (getattr(order, "customer_gstin", None) or (getattr(cust, "gstin", None) if cust else "") or "").strip()
+    cust_addr = ((cust.address if cust else "") or "").strip()
+
+    bill_y = section_top - 16
     c.setFillColor(colors.HexColor("#0F172A"))
     c.setFont("Helvetica-Bold", 11)
-    c.drawString(margin, y_cursor, cust_name[:60])
+    c.drawString(margin, bill_y, cust_name[:60])
+    bill_y -= 14
 
     c.setFont("Helvetica", 9.5)
     c.setFillColor(colors.HexColor("#334155"))
-    c.drawString(width / 2 + 10, y_cursor, f"Currency: {curr}")
+    if cust_company:
+        c.drawString(margin, bill_y, cust_company[:60])
+        bill_y -= 13
+    if cust_email:
+        c.drawString(margin, bill_y, cust_email[:65])
+        bill_y -= 13
+    if cust_phone:
+        c.drawString(margin, bill_y, f"Phone: {cust_phone[:50]}")
+        bill_y -= 13
+    if cust_tax_id:
+        c.drawString(margin, bill_y, f"Tax ID / EIN: {cust_tax_id[:50]}")
+        bill_y -= 13
+    if cust_addr:
+        for line in [ln.strip() for ln in cust_addr.splitlines() if ln.strip()][:4]:
+            c.drawString(margin, bill_y, line[:70])
+            bill_y -= 13
 
-    y_cursor -= 14
-    c.drawString(margin, y_cursor, cust_email[:65])
+    details_y = section_top - 16
+    detail_pairs: list[tuple[str, str]] = [("Currency", curr)]
     if order.source_order_reference:
-        c.drawString(width / 2 + 10, y_cursor, f"Reference: {order.source_order_reference[:40]}")
-
-    y_cursor -= 14
+        detail_pairs.append(("Reference", order.source_order_reference.strip()[:40]))
     if order.order_date:
-        c.drawString(width / 2 + 10, y_cursor, f"Order Date: {order.order_date.isoformat()}")
+        detail_pairs.append(("Order Date", order.order_date.isoformat()))
+    if getattr(order, "po_number", None) and str(order.po_number).strip():
+        detail_pairs.append(("PO Number", str(order.po_number).strip()[:40]))
+    if getattr(order, "payment_terms", None) and str(order.payment_terms).strip():
+        detail_pairs.append(("Terms", str(order.payment_terms).strip()[:40]))
+    if getattr(order, "due_date", None) and str(order.due_date).strip():
+        detail_pairs.append(("Due Date", str(order.due_date).strip()[:30]))
+    if getattr(order, "place_of_supply", None) and str(order.place_of_supply).strip():
+        detail_pairs.append(("State", str(order.place_of_supply).strip()[:30]))
 
-    if order.customer and order.customer.address:
-        addr_lines = [line.strip() for line in order.customer.address.splitlines() if line.strip()]
-        for line in addr_lines[:4]:
-            c.drawString(margin, y_cursor, line[:70])
-            y_cursor -= 13
+    for d_label, d_val in detail_pairs:
+        c.drawString(width / 2 + 10, details_y, f"{d_label}: {d_val}")
+        details_y -= 13
 
     # Line items table
-    table_top = min(y_cursor - 24, height - 3.3 * inch)
+    table_top = min(bill_y, details_y) - 18
     rows = [["Item", "Qty", "Unit Price", "Line Total"]]
     items_list = list(order.items or [])
     if not items_list:
@@ -170,18 +220,28 @@ def generate_invoice_pdf_bytes(
     table_y = table_top - table_height
     table.drawOn(c, margin, table_y)
 
-    # Totals summary aligned right
+    # Totals summary aligned right (omit zero Tax / Discount / Shipping)
     summary_y = table_y - 24
     label_x = width - margin - 2.2 * inch
     value_x = width - margin
 
-    summary_lines = [
-        ("Subtotal", _format_money(invoice.subtotal, invoice.currency), False),
-        ("Tax", _format_money(invoice.tax, invoice.currency), False),
-        ("Discount", f"-{_format_money(invoice.discount, invoice.currency)}", False),
-        ("Shipping", _format_money(invoice.shipping, invoice.currency), False),
+    eff_tax_label = (
+        (getattr(order, "tax_label", None) or "").strip()
+        if (getattr(order, "tax_label", None) or "").strip() not in ("", "Tax")
+        else (biz.get("default_tax_label") or "").strip() or "Tax"
+    )
+
+    summary_lines: list[tuple[str, str]] = [
+        ("Subtotal", _format_money(invoice.subtotal, curr)),
     ]
-    for label, val, _ in summary_lines:
+    if (invoice.tax or Decimal("0.00")) > Decimal("0.00"):
+        summary_lines.append((eff_tax_label[:24], _format_money(invoice.tax, curr)))
+    if (invoice.discount or Decimal("0.00")) > Decimal("0.00"):
+        summary_lines.append(("Discount", f"-{_format_money(invoice.discount, curr)}"))
+    if (invoice.shipping or Decimal("0.00")) > Decimal("0.00"):
+        summary_lines.append(("Shipping", _format_money(invoice.shipping, curr)))
+
+    for label, val in summary_lines:
         c.setFont("Helvetica", 9.5)
         c.setFillColor(colors.HexColor("#475569"))
         c.drawString(label_x, summary_y, label)
@@ -195,7 +255,37 @@ def generate_invoice_pdf_bytes(
     c.setFont("Helvetica-Bold", 11.5)
     c.setFillColor(colors.HexColor("#0F172A"))
     c.drawString(label_x, summary_y, "Grand Total")
-    c.drawRightString(value_x, summary_y, _format_money(invoice.grand_total, invoice.currency))
+    c.drawRightString(value_x, summary_y, _format_money(invoice.grand_total, curr))
+
+    # Optional business payment / remittance details (only non-empty fields rendered)
+    payment_lines: list[tuple[str, str]] = []
+    for p_label, p_val in [
+        ("Payment Method", biz.get("payment_method")),
+        ("Bank", biz.get("bank_name")),
+        ("Routing (ABA)", biz.get("routing_number") or biz.get("bank_routing_number") or biz.get("bank_ifsc")),
+        ("Account", biz.get("bank_account_number")),
+        ("SWIFT", biz.get("swift_code") or biz.get("bank_swift_code")),
+        ("Pay Online", biz.get("payment_link") or biz.get("payment_url") or biz.get("zelle_id") or biz.get("upi_id")),
+        ("Notes", biz.get("payment_instructions")),
+    ]:
+        cleaned = (p_val or "").strip()
+        if cleaned:
+            payment_lines.append((p_label, cleaned))
+
+    if payment_lines:
+        pay_y = max(1.0 * inch + (len(payment_lines) * 12), min(summary_y - 26, table_y - 24))
+        if pay_y >= 1.0 * inch:
+            c.setFillColor(colors.HexColor("#64748B"))
+            c.setFont("Helvetica-Bold", 8.5)
+            c.drawString(margin, pay_y, "PAYMENT DETAILS")
+            pay_y -= 13
+            c.setFont("Helvetica", 8.5)
+            c.setFillColor(colors.HexColor("#334155"))
+            for p_label, p_val in payment_lines[:6]:
+                if pay_y < 0.85 * inch:
+                    break
+                c.drawString(margin, pay_y, f"{p_label}: {p_val[:72]}")
+                pay_y -= 12
 
     # Footer
     c.setFont("Helvetica", 8.5)

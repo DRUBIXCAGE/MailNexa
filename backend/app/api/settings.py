@@ -175,15 +175,24 @@ def test_smtp_settings(
 def _to_business_profile_out(record: Settings | None) -> BusinessProfileOut:
     if record is None:
         return BusinessProfileOut()
+    tax_val = record.business_gstin or ""
+    route_val = record.bank_ifsc or ""
+    link_val = record.upi_id or ""
     return BusinessProfileOut(
         business_name=record.business_name or "",
         business_email=record.business_email or "",
-        business_gstin=record.business_gstin or "",
+        business_phone=record.business_phone or "",
+        business_address=record.business_address or "",
+        business_tax_id=tax_val,
+        business_gstin=tax_val,
         payment_method=record.payment_method or "",
         bank_name=record.bank_name or "",
         bank_account_number=record.bank_account_number or "",
-        bank_ifsc=record.bank_ifsc or "",
-        upi_id=record.upi_id or "",
+        routing_number=route_val,
+        bank_ifsc=route_val,
+        swift_code=record.swift_code or "",
+        payment_link=link_val,
+        upi_id=link_val,
         payment_instructions=record.payment_instructions or "",
     )
 
@@ -204,14 +213,21 @@ def save_business_profile(
         record = Settings()
         db.add(record)
 
+    tax_val = (payload.business_tax_id or payload.business_gstin).strip()
+    route_val = (payload.routing_number or payload.bank_ifsc).strip()
+    link_val = (payload.payment_link or payload.upi_id).strip()
+
     record.business_name = payload.business_name.strip()
     record.business_email = payload.business_email.strip().lower() if payload.business_email.strip() else ""
-    record.business_gstin = payload.business_gstin.strip()
+    record.business_phone = payload.business_phone.strip()
+    record.business_address = payload.business_address.strip()
+    record.business_gstin = tax_val
     record.payment_method = payload.payment_method.strip()
     record.bank_name = payload.bank_name.strip()
     record.bank_account_number = payload.bank_account_number.strip()
-    record.bank_ifsc = payload.bank_ifsc.strip()
-    record.upi_id = payload.upi_id.strip()
+    record.bank_ifsc = route_val
+    record.swift_code = payload.swift_code.strip()
+    record.upi_id = link_val
     record.payment_instructions = payload.payment_instructions.strip()
     db.commit()
     db.refresh(record)

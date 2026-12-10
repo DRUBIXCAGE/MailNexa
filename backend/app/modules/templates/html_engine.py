@@ -40,20 +40,34 @@ TOP_LEVEL_TOKENS = {
     "customer_email",
     "customer_address",
     "customer_company",
+    "customer_tax_id",
+    "customer_ein",
     "customer_gstin",
     "customer_phone",
     "business_name",
     "business_email",
+    "business_phone",
+    "business_address",
+    "business_tax_id",
+    "business_ein",
     "business_gstin",
     "payment_method",
     "bank_name",
     "bank_account_number",
+    "routing_number",
+    "bank_routing_number",
     "bank_ifsc",
+    "swift_code",
+    "bank_swift_code",
+    "payment_link",
+    "payment_url",
+    "zelle_id",
     "upi_id",
     "payment_instructions",
     "po_number",
     "payment_terms",
     "service_period",
+    "state_of_supply",
     "place_of_supply",
     "invoice_notes",
     "tax_label",
@@ -74,6 +88,8 @@ ITEM_TOKENS = {
     "product_name",
     "item_description",
     "item_details",
+    "item_sku",
+    "item_code",
     "item_hsn_sac",
     "item_tax_rate",
     "item_qty",
@@ -103,20 +119,34 @@ TOKEN_DEFAULTS: dict[str, str] = {
     "customer_email": "",
     "customer_address": "",
     "customer_company": "",
+    "customer_tax_id": "",
+    "customer_ein": "",
     "customer_gstin": "",
     "customer_phone": "",
     "business_name": "",
     "business_email": "",
+    "business_phone": "",
+    "business_address": "",
+    "business_tax_id": "",
+    "business_ein": "",
     "business_gstin": "",
     "payment_method": "",
     "bank_name": "",
     "bank_account_number": "",
+    "routing_number": "",
+    "bank_routing_number": "",
     "bank_ifsc": "",
+    "swift_code": "",
+    "bank_swift_code": "",
+    "payment_link": "",
+    "payment_url": "",
+    "zelle_id": "",
     "upi_id": "",
     "payment_instructions": "",
     "po_number": "",
     "payment_terms": "",
     "service_period": "",
+    "state_of_supply": "",
     "place_of_supply": "",
     "invoice_notes": "",
     "tax_label": "Tax",
@@ -134,6 +164,8 @@ TOKEN_DEFAULTS: dict[str, str] = {
     "product_name": "Item",
     "item_description": "Item",
     "item_details": "",
+    "item_sku": "",
+    "item_code": "",
     "item_hsn_sac": "",
     "item_tax_rate": "",
     "item_qty": "1",
@@ -362,22 +394,93 @@ def amount_to_words(amount: Decimal, currency: str) -> str:
 
 
 def business_profile_from_settings(settings_row: object | None) -> dict[str, str]:
-    """Extract Business Profile fields from a Settings ORM instance or dict."""
+    """Extract US Business/Billing Profile fields from a BillingProfile, Settings ORM instance, or dict."""
     if settings_row is None:
         return {}
     if isinstance(settings_row, dict):
         return {k: str(v or "").strip() for k, v in settings_row.items()}
+
+    tax_val = str(
+        getattr(settings_row, "tax_id", None)
+        or getattr(settings_row, "business_tax_id", None)
+        or getattr(settings_row, "business_gstin", "")
+        or ""
+    ).strip()
+    route_val = str(
+        getattr(settings_row, "routing_number", None)
+        or getattr(settings_row, "bank_ifsc", "")
+        or ""
+    ).strip()
+    swift_val = str(getattr(settings_row, "swift_code", "") or "").strip()
+    link_val = str(
+        getattr(settings_row, "payment_link", None)
+        or getattr(settings_row, "upi_id", "")
+        or ""
+    ).strip()
+
     return {
         "business_name": str(getattr(settings_row, "business_name", "") or "").strip(),
         "business_email": str(getattr(settings_row, "business_email", "") or "").strip(),
-        "business_gstin": str(getattr(settings_row, "business_gstin", "") or "").strip(),
+        "business_phone": str(getattr(settings_row, "business_phone", "") or "").strip(),
+        "business_address": str(getattr(settings_row, "business_address", "") or "").strip(),
+        "business_tax_id": tax_val,
+        "business_gstin": tax_val,
         "payment_method": str(getattr(settings_row, "payment_method", "") or "").strip(),
         "bank_name": str(getattr(settings_row, "bank_name", "") or "").strip(),
         "bank_account_number": str(getattr(settings_row, "bank_account_number", "") or "").strip(),
-        "bank_ifsc": str(getattr(settings_row, "bank_ifsc", "") or "").strip(),
-        "upi_id": str(getattr(settings_row, "upi_id", "") or "").strip(),
+        "routing_number": route_val,
+        "bank_ifsc": route_val,
+        "swift_code": swift_val,
+        "payment_link": link_val,
+        "upi_id": link_val,
         "payment_instructions": str(getattr(settings_row, "payment_instructions", "") or "").strip(),
+        "default_tax_label": str(getattr(settings_row, "default_tax_label", "") or "").strip(),
     }
+
+
+def resolve_business_profile(
+    db: object,
+    *,
+    order: Order | None = None,
+    settings_row: object | None = None,
+    billing_profile_id: object | None = None,
+) -> dict[str, str]:
+    """Resolve effective US billing profile: explicit -> order override -> SMTP-connected -> default profile -> Settings."""
+    from sqlalchemy import select
+    from app.models.billing_profile import BillingProfile
+    from app.models.smtp_account import SmtpAccount
+
+    chosen: BillingProfile | None = None
+
+    if billing_profile_id is not None:
+        chosen = db.execute(select(BillingProfile).where(BillingProfile.id == billing_profile_id)).scalar_one_or_none()  # type: ignore[attr-defined]
+
+    if chosen is None and order is not None:
+        order_bp_id = getattr(order, "billing_profile_id", None)
+        if order_bp_id is not None:
+            chosen = getattr(order, "billing_profile", None) or db.execute(  # type: ignore[attr-defined]
+                select(BillingProfile).where(BillingProfile.id == order_bp_id)
+            ).scalar_one_or_none()
+
+    if chosen is None and order is not None:
+        smtp_acct = getattr(order, "smtp_account", None)
+        smtp_acct_id = getattr(order, "smtp_account_id", None)
+        if smtp_acct is None and smtp_acct_id is not None:
+            smtp_acct = db.execute(select(SmtpAccount).where(SmtpAccount.id == smtp_acct_id)).scalar_one_or_none()  # type: ignore[attr-defined]
+        if smtp_acct is not None and getattr(smtp_acct, "billing_profile_id", None) is not None:
+            chosen = getattr(smtp_acct, "billing_profile", None) or db.execute(  # type: ignore[attr-defined]
+                select(BillingProfile).where(BillingProfile.id == smtp_acct.billing_profile_id)
+            ).scalar_one_or_none()
+
+    if chosen is None:
+        chosen = db.execute(  # type: ignore[attr-defined]
+            select(BillingProfile).where(BillingProfile.is_default.is_(True))
+        ).scalars().first()
+
+    if chosen is not None:
+        return business_profile_from_settings(chosen)
+
+    return business_profile_from_settings(settings_row)
 
 
 def build_token_values(
@@ -431,6 +534,33 @@ def build_token_values(
         else _format_money(Decimal("0.00"), currency)
     )
 
+    tax_id_val = _non_empty_str(
+        biz.get("business_tax_id") or biz.get("business_gstin"),
+        TOKEN_DEFAULTS["business_tax_id"],
+    )
+    route_val = _non_empty_str(
+        biz.get("routing_number") or biz.get("bank_routing_number") or biz.get("bank_ifsc"),
+        TOKEN_DEFAULTS["routing_number"],
+    )
+    swift_val = _non_empty_str(
+        biz.get("swift_code") or biz.get("bank_swift_code"),
+        TOKEN_DEFAULTS["swift_code"],
+    )
+    pay_link_val = _non_empty_str(
+        biz.get("payment_link") or biz.get("payment_url") or biz.get("zelle_id") or biz.get("upi_id"),
+        TOKEN_DEFAULTS["payment_link"],
+    )
+    place_val = _non_empty_str(
+        getattr(order, "place_of_supply", None), TOKEN_DEFAULTS["place_of_supply"]
+    )
+    order_tax_label = (getattr(order, "tax_label", None) or "").strip()
+    if order_tax_label and order_tax_label != "Tax":
+        eff_tax_label = order_tax_label
+    elif biz.get("default_tax_label"):
+        eff_tax_label = biz["default_tax_label"]
+    else:
+        eff_tax_label = order_tax_label or TOKEN_DEFAULTS["tax_label"]
+
     return {
         "order_id": order_number,
         "order_number": order_number,
@@ -450,18 +580,31 @@ def build_token_values(
         "customer_email": cust_email,
         "customer_address": cust_addr,
         "customer_company": cust_company,
+        "customer_tax_id": cust_gstin,
+        "customer_ein": cust_gstin,
         "customer_gstin": cust_gstin,
         "customer_phone": cust_phone,
         "business_name": _non_empty_str(biz.get("business_name") or sender_name, TOKEN_DEFAULTS["business_name"]),
         "business_email": _non_empty_str(biz.get("business_email") or sender_email, TOKEN_DEFAULTS["business_email"]),
-        "business_gstin": _non_empty_str(biz.get("business_gstin"), TOKEN_DEFAULTS["business_gstin"]),
+        "business_phone": _non_empty_str(biz.get("business_phone"), TOKEN_DEFAULTS["business_phone"]),
+        "business_address": _non_empty_str(biz.get("business_address"), TOKEN_DEFAULTS["business_address"]),
+        "business_tax_id": tax_id_val,
+        "business_ein": tax_id_val,
+        "business_gstin": tax_id_val,
         "payment_method": _non_empty_str(biz.get("payment_method"), TOKEN_DEFAULTS["payment_method"]),
         "bank_name": _non_empty_str(biz.get("bank_name"), TOKEN_DEFAULTS["bank_name"]),
         "bank_account_number": _non_empty_str(
             biz.get("bank_account_number"), TOKEN_DEFAULTS["bank_account_number"]
         ),
-        "bank_ifsc": _non_empty_str(biz.get("bank_ifsc"), TOKEN_DEFAULTS["bank_ifsc"]),
-        "upi_id": _non_empty_str(biz.get("upi_id"), TOKEN_DEFAULTS["upi_id"]),
+        "routing_number": route_val,
+        "bank_routing_number": route_val,
+        "bank_ifsc": route_val,
+        "swift_code": swift_val,
+        "bank_swift_code": swift_val,
+        "payment_link": pay_link_val,
+        "payment_url": pay_link_val,
+        "zelle_id": pay_link_val,
+        "upi_id": pay_link_val,
         "payment_instructions": _non_empty_str(
             biz.get("payment_instructions"), TOKEN_DEFAULTS["payment_instructions"]
         ),
@@ -472,13 +615,12 @@ def build_token_values(
         "service_period": _non_empty_str(
             getattr(order, "service_period", None), TOKEN_DEFAULTS["service_period"]
         ),
-        "place_of_supply": _non_empty_str(
-            getattr(order, "place_of_supply", None), TOKEN_DEFAULTS["place_of_supply"]
-        ),
+        "state_of_supply": place_val,
+        "place_of_supply": place_val,
         "invoice_notes": _non_empty_str(
             getattr(order, "invoice_notes", None), TOKEN_DEFAULTS["invoice_notes"]
         ),
-        "tax_label": _non_empty_str(getattr(order, "tax_label", None), TOKEN_DEFAULTS["tax_label"]),
+        "tax_label": eff_tax_label,
         "subtotal": _format_money(subtotal_amt, currency),
         "tax": tax_formatted,
         "tax_total": tax_formatted,
@@ -502,7 +644,7 @@ def _replace_tokens(text: str, values: dict[str, str], *, escape_html: bool) -> 
         if not escape_html:
             return val
         escaped = html_lib.escape(val, quote=True)
-        if key in ("customer_address", "invoice_notes", "payment_instructions"):
+        if key in ("customer_address", "business_address", "invoice_notes", "payment_instructions"):
             escaped = escaped.replace("\n", "<br>")
         return escaped
 
@@ -629,6 +771,8 @@ def _item_row_values(
         "product_name": item_name,
         "item_description": item_name,
         "item_details": item_details,
+        "item_sku": item_hsn_sac,
+        "item_code": item_hsn_sac,
         "item_hsn_sac": item_hsn_sac,
         "item_tax_rate": item_tax_rate,
         "item_qty": qty_str,

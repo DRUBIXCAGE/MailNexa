@@ -17,13 +17,61 @@ export interface SmtpSettings {
 export interface BusinessProfile {
   business_name: string;
   business_email: string;
+  business_phone: string;
+  business_address: string;
+  business_tax_id: string;
   business_gstin: string;
   payment_method: string;
   bank_name: string;
   bank_account_number: string;
+  routing_number: string;
   bank_ifsc: string;
+  swift_code: string;
+  payment_link: string;
   upi_id: string;
   payment_instructions: string;
+}
+
+export interface BillingProfile {
+  id: string;
+  profile_name: string;
+  business_name: string;
+  business_email: string;
+  business_phone: string;
+  business_address: string;
+  tax_id: string;
+  payment_method: string;
+  bank_name: string;
+  bank_account_number: string;
+  routing_number: string;
+  swift_code: string;
+  payment_link: string;
+  payment_instructions: string;
+  default_tax_label: string;
+  is_default: boolean;
+  smtp_account_ids: string[];
+  connected_smtp_names: string[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface BillingProfilePayload {
+  profile_name: string;
+  business_name: string;
+  business_email: string;
+  business_phone: string;
+  business_address: string;
+  tax_id: string;
+  payment_method: string;
+  bank_name: string;
+  bank_account_number: string;
+  routing_number: string;
+  swift_code: string;
+  payment_link: string;
+  payment_instructions: string;
+  default_tax_label: string;
+  is_default: boolean;
+  smtp_account_ids: string[];
 }
 
 export interface ProviderPreset {
@@ -64,6 +112,8 @@ export interface SmtpAccount {
   paused_reason: string | null;
   cooling_until: string | null;
   is_default: boolean;
+  billing_profile_id?: string | null;
+  billing_profile_name?: string | null;
   last_test_status: string | null;
   last_test_message: string | null;
   last_tested_at: string | null;
@@ -84,6 +134,7 @@ export interface SmtpAccountPayload {
   per_minute_limit: number;
   daily_limit: number;
   is_default?: boolean;
+  billing_profile_id?: string | null;
 }
 
 export interface AccountAuditLog {
@@ -130,6 +181,21 @@ export interface RendererHealth {
   api?: ServiceHealthItem;
   worker?: ServiceHealthItem;
   redis?: ServiceHealthItem;
+}
+
+export interface SystemHealthResponse {
+  status: string;
+  api: ServiceHealthItem;
+  redis: ServiceHealthItem;
+  worker: ServiceHealthItem;
+  renderer: RendererHealth;
+}
+
+export interface DispatchQueuedResult {
+  queued_found: number;
+  dispatched: number;
+  mode: string;
+  detail: string;
 }
 
 export interface SmtpTestResult {
@@ -218,6 +284,8 @@ export interface OrderListItem {
   smtp_provider?: string | null;
   smtp_sender_email?: string | null;
   smtp_sender_domain?: string | null;
+  billing_profile_id?: string | null;
+  billing_profile_name?: string | null;
   created_at: string;
 }
 
@@ -239,6 +307,14 @@ export interface OrderDetail {
   customer_name: string;
   customer_email: string;
   customer_address: string | null;
+  customer_company?: string | null;
+  customer_phone?: string | null;
+  customer_tax_id?: string | null;
+  po_number?: string | null;
+  payment_terms?: string | null;
+  due_date?: string | null;
+  tax_label?: string;
+  invoice_notes?: string | null;
   source_order_reference: string | null;
   order_date: string | null;
   currency: string;
@@ -269,6 +345,8 @@ export interface OrderDetail {
   smtp_provider?: string | null;
   smtp_sender_email?: string | null;
   smtp_sender_domain?: string | null;
+  billing_profile_id?: string | null;
+  billing_profile_name?: string | null;
   created_at: string;
   items: OrderItem[];
   audit_logs: OrderAuditLog[];
@@ -284,6 +362,15 @@ export interface OrderContactUpdatePayload {
   customer_name: string;
   customer_email: string;
   customer_address?: string | null;
+  customer_company?: string | null;
+  customer_phone?: string | null;
+  customer_tax_id?: string | null;
+  po_number?: string | null;
+  payment_terms?: string | null;
+  due_date?: string | null;
+  tax_label?: string | null;
+  invoice_notes?: string | null;
+  billing_profile_id?: string | null;
   reason?: string | null;
 }
 
@@ -328,6 +415,14 @@ export interface InvoicePreview {
   customer_name: string;
   customer_email: string;
   customer_address: string | null;
+  customer_company?: string | null;
+  customer_phone?: string | null;
+  customer_tax_id?: string | null;
+  po_number?: string | null;
+  payment_terms?: string | null;
+  due_date?: string | null;
+  tax_label?: string;
+  invoice_notes?: string | null;
   source_order_reference: string | null;
   order_date: string | null;
   currency: string;

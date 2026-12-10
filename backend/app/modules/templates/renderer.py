@@ -40,13 +40,18 @@ STANDARD_FONTS = {
 AVAILABLE_DYNAMIC_FIELDS: tuple[dict, ...] = (
     {"key": "business_name", "label": "Business Name", "is_item_column": False},
     {"key": "business_email", "label": "Business Email", "is_item_column": False},
+    {"key": "business_phone", "label": "Business Phone", "is_item_column": False},
+    {"key": "business_address", "label": "Business Address", "is_item_column": False},
+    {"key": "business_tax_id", "label": "Business EIN / Tax ID", "is_item_column": False},
     {"key": "invoice_number", "label": "Invoice Number", "is_item_column": False},
     {"key": "invoice_version", "label": "Invoice Version", "is_item_column": False},
     {"key": "order_number", "label": "Order ID", "is_item_column": False},
     {"key": "issued_date", "label": "Invoice Date", "is_item_column": False},
     {"key": "order_date", "label": "Order Date", "is_item_column": False},
     {"key": "customer_name", "label": "Customer Name", "is_item_column": False},
+    {"key": "customer_company", "label": "Customer Company", "is_item_column": False},
     {"key": "customer_email", "label": "Customer Email", "is_item_column": False},
+    {"key": "customer_phone", "label": "Customer Phone", "is_item_column": False},
     {"key": "customer_address", "label": "Customer Address", "is_item_column": False},
     {"key": "subtotal", "label": "Subtotal", "is_item_column": False},
     {"key": "tax", "label": "Tax", "is_item_column": False},
@@ -483,6 +488,7 @@ def render_invoice_pdf_bytes_for_order(
             invoice,
             sender_name=sender_name,
             sender_email=sender_email,
+            business_profile=business_profile,
         )
         tpl_ver_id = None
     elif (version.template_format or "overlay") == "html":

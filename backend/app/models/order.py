@@ -28,6 +28,9 @@ class Order(Base):
     smtp_account_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("smtp_accounts.id", ondelete="SET NULL"), nullable=True, index=True
     )
+    billing_profile_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("billing_profiles.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     source_order_reference: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
     order_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     currency: Mapped[str] = mapped_column(String(10), nullable=False, default="USD")
@@ -62,6 +65,9 @@ class Order(Base):
 
     customer: Mapped["Customer"] = relationship("Customer", back_populates="orders")
     smtp_account: Mapped["SmtpAccount | None"] = relationship("SmtpAccount")
+    billing_profile: Mapped["BillingProfile | None"] = relationship(
+        "BillingProfile", back_populates="orders"
+    )
     import_batch: Mapped["ImportBatch | None"] = relationship("ImportBatch")
     items: Mapped[list["OrderItem"]] = relationship(
         "OrderItem", back_populates="order", cascade="all, delete-orphan", order_by="OrderItem.position"

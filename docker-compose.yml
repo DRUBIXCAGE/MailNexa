@@ -44,8 +44,11 @@ services:
         condition: service_healthy
     environment:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-mailnexa}:${POSTGRES_PASSWORD:-mailnexa_dev_password}@db:5432/${POSTGRES_DB:-mailnexa}
-      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      REDIS_URL: ${DOCKER_REDIS_URL:-redis://redis:6379/0}
+      CELERY_TASK_ALWAYS_EAGER: "false"
       MAILNEXA_ENCRYPTION_KEY: ${MAILNEXA_ENCRYPTION_KEY:?Set MAILNEXA_ENCRYPTION_KEY in .env}
+      INVOICE_OUTPUT: ${INVOICE_OUTPUT:-pdf_text}
+      STRICT_TEMPLATE_VALIDATION: ${STRICT_TEMPLATE_VALIDATION:-false}
       TEMP_INVOICE_DIR: /tmp/mailnexa_invoices
       TEMPLATE_STORAGE_DIR: /data/templates
       TEMP_FILE_MAX_AGE_SECONDS: ${TEMP_FILE_MAX_AGE_SECONDS:-3600}
@@ -54,6 +57,12 @@ services:
       - "8000:8000"
     volumes:
       - template_assets:/data/templates
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
     command: >
       sh -c "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000"
 
@@ -69,18 +78,21 @@ services:
       redis:
         condition: service_healthy
       backend:
-        condition: service_started
+        condition: service_healthy
     environment:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-mailnexa}:${POSTGRES_PASSWORD:-mailnexa_dev_password}@db:5432/${POSTGRES_DB:-mailnexa}
-      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      REDIS_URL: ${DOCKER_REDIS_URL:-redis://redis:6379/0}
+      CELERY_TASK_ALWAYS_EAGER: "false"
       MAILNEXA_ENCRYPTION_KEY: ${MAILNEXA_ENCRYPTION_KEY:?Set MAILNEXA_ENCRYPTION_KEY in .env}
+      INVOICE_OUTPUT: ${INVOICE_OUTPUT:-pdf_text}
+      STRICT_TEMPLATE_VALIDATION: ${STRICT_TEMPLATE_VALIDATION:-false}
       TEMP_INVOICE_DIR: /tmp/mailnexa_invoices
       TEMPLATE_STORAGE_DIR: /data/templates
       TEMP_FILE_MAX_AGE_SECONDS: ${TEMP_FILE_MAX_AGE_SECONDS:-3600}
     volumes:
       - template_assets:/data/templates
     command: >
-      sh -c "celery -A app.modules.queue.celery_app:celery_app worker --loglevel=info --concurrency=2"
+      sh -c "celery -A app.modules.queue.celery_app:celery_app worker --loglevel=info --concurrency=2 -Q celery"
 
   beat:
     build:
@@ -94,11 +106,14 @@ services:
       redis:
         condition: service_healthy
       backend:
-        condition: service_started
+        condition: service_healthy
     environment:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-mailnexa}:${POSTGRES_PASSWORD:-mailnexa_dev_password}@db:5432/${POSTGRES_DB:-mailnexa}
-      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      REDIS_URL: ${DOCKER_REDIS_URL:-redis://redis:6379/0}
+      CELERY_TASK_ALWAYS_EAGER: "false"
       MAILNEXA_ENCRYPTION_KEY: ${MAILNEXA_ENCRYPTION_KEY:?Set MAILNEXA_ENCRYPTION_KEY in .env}
+      INVOICE_OUTPUT: ${INVOICE_OUTPUT:-pdf_text}
+      STRICT_TEMPLATE_VALIDATION: ${STRICT_TEMPLATE_VALIDATION:-false}
       TEMP_INVOICE_DIR: /tmp/mailnexa_invoices
       TEMPLATE_STORAGE_DIR: /data/templates
       TEMP_FILE_MAX_AGE_SECONDS: ${TEMP_FILE_MAX_AGE_SECONDS:-3600}
@@ -116,7 +131,8 @@ services:
     container_name: mailnexa-frontend
     restart: unless-stopped
     depends_on:
-      - backend
+      backend:
+        condition: service_healthy
     environment:
       INTERNAL_API_URL: http://backend:8000
     ports:

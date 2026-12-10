@@ -1,3 +1,4 @@
+from app.models.billing_profile import BillingProfile
 from app.models.customer import Customer
 from app.models.deliverability import (
     AuthResult,
@@ -31,6 +32,7 @@ from app.models.templates import (
 
 __all__ = [
     "AuthResult",
+    "BillingProfile",
     "BlocklistCheck",
     "BounceMailbox",
     "Customer",

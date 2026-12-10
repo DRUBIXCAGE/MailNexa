@@ -248,6 +248,7 @@ dialog::backdrop {
 
   .mn-table {
     table-layout: auto;
+    min-width: 0 !important;
   }
 
   .mn-table thead {

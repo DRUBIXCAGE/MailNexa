@@ -16,8 +16,9 @@ from app.models.customer import Customer
 from app.models.invoice import Invoice
 from app.models.order import Order
 from app.models.settings import Settings
+from app.models.smtp_account import SmtpAccount
 from app.models.templates import TemplateFont
-from app.modules.templates.html_engine import TemplateRenderError, business_profile_from_settings
+from app.modules.templates.html_engine import TemplateRenderError, resolve_business_profile
 from app.modules.templates.renderer import render_invoice_pdf_bytes_for_order, resolve_render_target
 from app.schemas.orders import (
     BulkCancelOrdersIn,
@@ -73,7 +74,8 @@ def _query_filtered_orders(
             joinedload(Order.customer),
             joinedload(Order.invoice),
             joinedload(Order.items),
-            joinedload(Order.smtp_account),
+            joinedload(Order.smtp_account).joinedload(SmtpAccount.billing_profile),
+            joinedload(Order.billing_profile),
             joinedload(Order.import_batch),
         )
         .order_by(Order.created_at.desc())
@@ -171,6 +173,7 @@ def list_orders(
             differs = False
 
         acct = o.smtp_account
+        eff_bp = o.billing_profile or (acct.billing_profile if acct else None)
         out.append(
             OrderListItemOut(
                 id=o.id,
@@ -205,6 +208,8 @@ def list_orders(
                 smtp_provider=acct.provider if acct else None,
                 smtp_sender_email=acct.sender_email if acct else None,
                 smtp_sender_domain=acct.sender_domain if acct else None,
+                billing_profile_id=eff_bp.id if eff_bp else None,
+                billing_profile_name=eff_bp.profile_name if eff_bp else None,
                 created_at=o.created_at,
             )
         )
@@ -299,7 +304,8 @@ def _get_order_or_404(db: Session, order_id: uuid.UUID) -> Order:
                 joinedload(Order.invoice),
                 joinedload(Order.items),
                 joinedload(Order.audit_logs),
-                joinedload(Order.smtp_account),
+                joinedload(Order.smtp_account).joinedload(SmtpAccount.billing_profile),
+                joinedload(Order.billing_profile),
                 joinedload(Order.import_batch),
             )
             .where(Order.id == order_id)
@@ -337,6 +343,7 @@ def _to_order_detail_out(o: Order, db: Session) -> OrderDetailOut:
         eff_out = "pdf_text"
         differs = False
 
+    eff_bp = o.billing_profile or (o.smtp_account.billing_profile if o.smtp_account else None)
     return OrderDetailOut(
         id=o.id,
         order_number=o.order_number,
@@ -345,6 +352,14 @@ def _to_order_detail_out(o: Order, db: Session) -> OrderDetailOut:
         customer_name=o.customer.name,
         customer_email=o.customer.email,
         customer_address=o.customer.address,
+        customer_company=o.customer_company or o.customer.company,
+        customer_phone=o.customer_phone or o.customer.phone,
+        customer_tax_id=o.customer_gstin or o.customer.gstin,
+        po_number=o.po_number,
+        payment_terms=o.payment_terms,
+        due_date=o.due_date,
+        tax_label=o.tax_label or "Tax",
+        invoice_notes=o.invoice_notes,
         source_order_reference=o.source_order_reference,
         order_date=o.order_date,
         currency=o.currency,
@@ -375,6 +390,8 @@ def _to_order_detail_out(o: Order, db: Session) -> OrderDetailOut:
         smtp_provider=o.smtp_account.provider if o.smtp_account else None,
         smtp_sender_email=o.smtp_account.sender_email if o.smtp_account else None,
         smtp_sender_domain=o.smtp_account.sender_domain if o.smtp_account else None,
+        billing_profile_id=eff_bp.id if eff_bp else None,
+        billing_profile_name=eff_bp.profile_name if eff_bp else None,
         created_at=o.created_at,
         items=[
             OrderItemOut(
@@ -455,6 +472,16 @@ def patch_order_contact(
             customer_name=payload.customer_name,
             customer_email=payload.customer_email,
             customer_address=payload.customer_address,
+            customer_company=payload.customer_company,
+            customer_phone=payload.customer_phone,
+            customer_tax_id=payload.customer_tax_id,
+            po_number=payload.po_number,
+            payment_terms=payload.payment_terms,
+            due_date=payload.due_date,
+            tax_label=payload.tax_label,
+            invoice_notes=payload.invoice_notes,
+            billing_profile_id=payload.billing_profile_id,
+            update_billing_profile_id="billing_profile_id" in payload.model_fields_set,
             reason=payload.reason,
         )
     except ValueError as exc:
@@ -626,7 +653,7 @@ def regenerate_invoice_preview(
             version=target.version,
             sender_name=sender_name,
             sender_email=sender_email,
-            business_profile=business_profile_from_settings(settings),
+            business_profile=resolve_business_profile(db, order=o, settings_row=settings),
             output_format_override=target.output_format,
             default_output_format=default_out,
             custom_fonts=custom_fonts,
@@ -675,7 +702,7 @@ def download_ephemeral_invoice_pdf_preview(
             version=target.version,
             sender_name=sender_name,
             sender_email=sender_email,
-            business_profile=business_profile_from_settings(settings),
+            business_profile=resolve_business_profile(db, order=o, settings_row=settings),
             output_format_override=target.output_format,
             default_output_format=default_out,
             custom_fonts=custom_fonts,

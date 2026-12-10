@@ -546,7 +546,7 @@ export default function OrdersPage() {
           aria-labelledby="orders-table-caption"
           className="mn-table-wrapper"
         >
-          <table className="mn-table text-sm">
+          <table className="mn-table min-w-[920px] text-sm">
             <caption id="orders-table-caption" className="visually-hidden">
               Imported orders, selection controls, inline editing, and invoice statuses
             </caption>

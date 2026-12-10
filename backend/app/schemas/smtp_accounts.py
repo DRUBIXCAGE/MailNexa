@@ -49,6 +49,7 @@ class SmtpAccountIn(BaseModel):
     per_minute_limit: int = Field(default=20, ge=1, le=10000)
     daily_limit: int = Field(default=500, ge=1, le=1000000)
     is_default: bool = False
+    billing_profile_id: uuid.UUID | None = None
 
     @field_validator("provider")
     @classmethod
@@ -97,6 +98,8 @@ class SmtpAccountOut(BaseModel):
     paused_reason: str | None = None
     cooling_until: datetime | None = None
     is_default: bool = False
+    billing_profile_id: uuid.UUID | None = None
+    billing_profile_name: str | None = None
     last_test_status: str | None = None
     last_test_message: str | None = None
     last_tested_at: datetime | None = None

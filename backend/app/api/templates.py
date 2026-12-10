@@ -22,7 +22,10 @@ from app.models.templates import (
     TemplateFont,
     TemplateVersion,
 )
-from app.modules.templates.html_engine import business_profile_from_settings, validate_html_template
+from app.modules.templates.html_engine import (
+    resolve_business_profile,
+    validate_html_template,
+)
 from app.modules.templates.renderer import (
     AVAILABLE_DYNAMIC_FIELDS,
     default_field_mappings,
@@ -574,7 +577,7 @@ def preview_template_version_pdf(
         version=ver,
         sender_name=sender_name,
         sender_email=sender_email,
-        business_profile=business_profile_from_settings(settings),
+        business_profile=resolve_business_profile(db, settings_row=settings),
         output_format_override=output_format,
         default_output_format=default_out,
         custom_fonts=custom_fonts,
