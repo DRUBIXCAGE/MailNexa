@@ -121,7 +121,7 @@ def create_send_batch(
             Order.status != "CANCELLED",
         )
         .order_by(Order.created_at.asc())
-        .with_for_update()
+        .with_for_update(of=(Order, Invoice))
     )
     if order_ids is not None:
         if not order_ids:
