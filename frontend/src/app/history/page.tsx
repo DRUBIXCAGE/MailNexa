@@ -186,6 +186,7 @@ export default function EmailHistoryPage() {
               <option value="RETRYING">Retrying</option>
               <option value="BOUNCED">Bounced</option>
               <option value="FAILED">Failed / Rejected</option>
+              <option value="INVALID">Invalid Email</option>
               <option value="SUPPRESSED">Suppressed</option>
             </select>
           </div>

@@ -6,6 +6,7 @@ import uuid
 from app.core.config import get_app_settings
 from app.core.database import SessionLocal
 from app.models.reliability import Outbox
+from app.modules.deliverability.auth_check import refresh_all_domain_auth_caches
 from app.modules.queue.celery_app import celery_app
 from app.modules.queue.outbox import dispatch_pending_outbox
 from app.modules.queue.reconciliation import generate_reconciliation_report
@@ -76,3 +77,12 @@ def run_daily_reconciliation_task() -> dict:
     with SessionLocal() as db:
         report = generate_reconciliation_report(db)
         return {"report_id": str(report.id), "total_orders": report.total_orders}
+
+
+@celery_app.task(name="mailnexa.refresh_domain_auth_cache")
+def refresh_domain_auth_cache_task() -> dict:
+    """Scheduled task refreshing cached DNS SPF/DKIM/DMARC records for sending domains."""
+    with SessionLocal() as db:
+        res = refresh_all_domain_auth_caches(db)
+        logger.info("refresh_domain_auth_cache result=%s", res)
+        return res

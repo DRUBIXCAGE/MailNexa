@@ -9,6 +9,8 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 from email_validator import EmailNotValidError, validate_email
 
+from app.services.email_validation import validate_recipient_email
+
 REQUIRED_FIELDS = (
     "customer_email",
     "product_name",
@@ -145,20 +147,8 @@ def parse_csv_upload(content: bytes) -> tuple[list[str], list[dict[str, str]]]:
 
 
 def _explain_email_error(raw_email: str) -> str:
-    if not raw_email:
-        return "Customer email is required."
-    if "@" not in raw_email:
-        return "Email is missing the @ sign."
-    local, _, domain = raw_email.partition("@")
-    if not local:
-        return "Email is missing the name before the @ sign."
-    if not domain or "." not in domain:
-        return "Email domain must include a dot (for example, name@example.com)."
-    try:
-        validate_email(raw_email, check_deliverability=False)
-    except EmailNotValidError:
-        return "Email address format is invalid."
-    return ""
+    outcome = validate_recipient_email(raw_email)
+    return "" if outcome.valid else outcome.reason
 
 
 def _parse_decimal(

@@ -22,18 +22,39 @@ from app.services.sequence_service import next_invoice_number, next_order_number
 MONEY_QUANT = Decimal("0.01")
 
 
+def _derive_pool_identity(acct: SmtpAccount | None) -> tuple[str, str]:
+    if acct is None:
+        return "", ""
+    domain = (acct.sender_domain or "").strip().lower()
+    if not domain and acct.sender_email and "@" in acct.sender_email:
+        domain = acct.sender_email.split("@", 1)[1].strip().lower()
+    return (acct.client_key or "").strip(), domain
+
+
 def create_orders_from_groups(
     db: Session,
     grouped_orders: list[dict],
     *,
     import_batch_id: uuid.UUID | None = None,
     smtp_account_id: uuid.UUID | None = None,
+    client_key: str | None = None,
+    sending_domain: str | None = None,
     template_version_id: uuid.UUID | None = None,
     output_format: str | None = None,
     template_pinned: bool = False,
 ) -> list[Order]:
     """Persist customers, orders, line items, and metadata-only invoices using exact Decimal math."""
     created_orders: list[Order] = []
+
+    resolved_client_key = (client_key or "").strip() if client_key is not None else ""
+    resolved_sending_domain = (sending_domain or "").strip().lower() if sending_domain is not None else ""
+    if smtp_account_id is not None and (client_key is None or sending_domain is None):
+        bound_acct = db.execute(select(SmtpAccount).where(SmtpAccount.id == smtp_account_id)).scalar_one_or_none()
+        derived_client, derived_domain = _derive_pool_identity(bound_acct)
+        if client_key is None:
+            resolved_client_key = derived_client
+        if sending_domain is None:
+            resolved_sending_domain = derived_domain
 
     settings_row = db.execute(select(Settings)).scalar_one_or_none()
     default_out = (
@@ -146,6 +167,8 @@ def create_orders_from_groups(
             customer_id=customer.id,
             import_batch_id=import_batch_id,
             smtp_account_id=smtp_account_id,
+            client_key=resolved_client_key,
+            sending_domain=resolved_sending_domain or None,
             source_order_reference=group.get("source_order_reference"),
             order_date=order_date_parsed,
             currency=(group.get("currency") or "USD").upper(),
@@ -823,6 +846,9 @@ def update_order_smtp_account(
 
     if order.smtp_account_id != new_acct.id:
         order.smtp_account_id = new_acct.id
+        new_client_key, new_sending_domain = _derive_pool_identity(new_acct)
+        order.client_key = new_client_key
+        order.sending_domain = new_sending_domain or None
         _record_audit(
             db,
             order_id=order.id,

@@ -7,6 +7,7 @@ from email.message import EmailMessage
 from email.utils import formataddr, make_msgid
 from pathlib import Path
 
+from app.core.config import get_app_settings
 from app.models.invoice import Invoice
 from app.models.order import Order
 
@@ -66,9 +67,19 @@ def _decode_smtp_bytes(raw: bytes | str | None) -> str:
     return str(raw).strip()
 
 
-def _open_smtp_session(cfg: SmtpConfig) -> _TrackingSMTP | _TrackingSMTPSSL:
+def _open_smtp_session(
+    cfg: SmtpConfig,
+    *,
+    require_tls: bool | None = None,
+) -> _TrackingSMTP | _TrackingSMTPSSL:
+    enforce_tls = get_app_settings().smtp_require_tls if require_tls is None else require_tls
     context = ssl.create_default_context()
     mode = (cfg.security_mode or "STARTTLS").upper()
+
+    if enforce_tls and mode not in ("STARTTLS", "SSL_TLS"):
+        raise ssl.SSLError(
+            "TLS is required (SMTP_REQUIRE_TLS=true); refusing cleartext SMTP connection."
+        )
 
     if mode == "SSL_TLS":
         client: _TrackingSMTP | _TrackingSMTPSSL = _TrackingSMTPSSL(
@@ -88,6 +99,15 @@ def _open_smtp_session(cfg: SmtpConfig) -> _TrackingSMTP | _TrackingSMTPSSL:
         if mode == "STARTTLS":
             client.starttls(context=context)
             client.ehlo()
+
+    if enforce_tls and not isinstance(getattr(client, "sock", None), ssl.SSLSocket):
+        try:
+            client.quit()
+        except Exception:
+            pass
+        raise ssl.SSLError(
+            "SMTP connection did not establish TLS; failing send rather than falling back to cleartext."
+        )
 
     if cfg.username:
         client.login(cfg.username, cfg.password)
@@ -139,6 +159,7 @@ def build_invoice_email_message(
     sender_email: str,
     pdf_path: Path,
     envelope_token: str | None = None,
+    unsubscribe_token: str | None = None,
     custom_subject: str | None = None,
     custom_html: str | None = None,
     inline_image_png: bytes | None = None,
@@ -168,6 +189,11 @@ def build_invoice_email_message(
     msg["Message-ID"] = message_id
     if envelope_token:
         msg["X-MailNexa-Job-Token"] = envelope_token
+    if unsubscribe_token:
+        base_url = get_app_settings().app_base_url.rstrip("/")
+        unsub_url = f"{base_url}/u/{unsubscribe_token}"
+        msg["List-Unsubscribe"] = f"<mailto:unsub@{sender_domain}>, <{unsub_url}>"
+        msg["List-Unsubscribe-Post"] = "List-Unsubscribe=One-Click"
 
     total_str = f"{invoice.currency} {invoice.grand_total:,.2f}"
     items_plain = "\n".join(
@@ -282,7 +308,13 @@ def build_invoice_email_message(
     return msg, message_id
 
 
-def build_test_email_message(*, sender_name: str, sender_email: str, recipient: str) -> tuple[EmailMessage, str]:
+def build_test_email_message(
+    *,
+    sender_name: str,
+    sender_email: str,
+    recipient: str,
+    unsubscribe_token: str | None = None,
+) -> tuple[EmailMessage, str]:
     sender_domain = sender_email.partition("@")[2] or "localhost"
     message_id = make_msgid(domain=sender_domain)
 
@@ -291,6 +323,12 @@ def build_test_email_message(*, sender_name: str, sender_email: str, recipient: 
     msg["To"] = recipient
     msg["Subject"] = "MailNexa SMTP Test Email"
     msg["Message-ID"] = message_id
+    if unsubscribe_token:
+        base_url = get_app_settings().app_base_url.rstrip("/")
+        msg["List-Unsubscribe"] = (
+            f"<mailto:unsub@{sender_domain}>, <{base_url}/u/{unsubscribe_token}>"
+        )
+        msg["List-Unsubscribe-Post"] = "List-Unsubscribe=One-Click"
 
     msg.set_content(
         f"This is a test email from MailNexa.\n\n"
@@ -319,10 +357,11 @@ def send_email_via_smtp(
     message_id: str,
     *,
     envelope_from: str | None = None,
+    require_tls: bool | None = None,
 ) -> SmtpSendResult:
     """Send an EmailMessage via real SMTP and record the genuine server response."""
     try:
-        with _open_smtp_session(cfg) as client:
+        with _open_smtp_session(cfg, require_tls=require_tls) as client:
             refused = client.send_message(msg, from_addr=envelope_from) if envelope_from else client.send_message(msg)
             if refused:
                 first_rcpt, (code, err) = next(iter(refused.items()))

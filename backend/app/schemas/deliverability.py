@@ -153,6 +153,68 @@ class BouncePollOut(BaseModel):
     polled_at: datetime
 
 
+class DomainAuthGateItemOut(BaseModel):
+    domain: str
+    passed: bool
+    override_allowed: bool
+    spf_status: str
+    dkim_status: str
+    dmarc_status: str
+    alignment_status: str
+    source: str | None = None
+    stale: bool = False
+    checked_at: datetime | None = None
+    reasons: list[str]
+    recommended_fix: str | None = None
+
+
+class AuthGateCheckOut(BaseModel):
+    auth_gate_enabled: bool
+    override_allowed: bool
+    all_passed: bool
+    domains: list[DomainAuthGateItemOut]
+
+
+class ArfComplaintIn(BaseModel):
+    raw_report: str | None = None
+    feedback_type: str = Field(default="abuse", max_length=64)
+    recipient: str | None = Field(default=None, max_length=320)
+    recipients: list[str] = Field(default_factory=list)
+    domain: str | None = Field(default=None, max_length=255)
+    reporting_mta: str | None = Field(default=None, max_length=255)
+    source_ip: str | None = Field(default=None, max_length=64)
+    summary: str | None = Field(default=None, max_length=1000)
+
+
+class FblSignalIn(BaseModel):
+    provider: str = Field(default="google_postmaster", max_length=64)
+    domain: str = Field(..., min_length=1, max_length=255)
+    signal_type: str = Field(default="spam_rate", max_length=64)
+    severity: str = Field(default="WARN", max_length=20)
+    spam_rate: float | None = None
+    recipient: str | None = Field(default=None, max_length=320)
+    recipients: list[str] = Field(default_factory=list)
+    summary: str | None = Field(default=None, max_length=1000)
+    raw_payload: dict | None = None
+
+
+class DeliverabilitySignalOut(BaseModel):
+    id: uuid.UUID
+    provider: str
+    domain: str
+    signal_type: str
+    recipient: str | None = None
+    severity: str
+    summary: str | None = None
+    raw_payload: dict
+    created_at: datetime
+
+
+class HookIngestOut(BaseModel):
+    suppressed_addresses: list[str]
+    signal: DeliverabilitySignalOut
+
+
 class DeliverabilitySummaryOut(BaseModel):
     domain: str | None = None
     smtp_host: str | None = None

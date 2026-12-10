@@ -21,6 +21,8 @@ class ImportBatch(Base):
     smtp_account_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("smtp_accounts.id", ondelete="SET NULL"), nullable=True, index=True
     )
+    client_key: Mapped[str] = mapped_column(String(120), nullable=False, default="", index=True)
+    sending_domain: Mapped[str | None] = mapped_column(String(255), nullable=True, index=True)
     template_version_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("template_versions.id", ondelete="SET NULL"), nullable=True, index=True
     )

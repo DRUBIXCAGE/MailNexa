@@ -240,7 +240,7 @@ def match_and_apply_bounce(db: Session, parsed: ParsedDsnBounce) -> EmailJob | N
         add_suppression(
             db,
             address=job.recipient,
-            reason="bounce",
+            reason="hard_bounce",
             actor="system",
             detail=f"Auto-suppressed on HARD bounce ({parsed.bounce_code or '5xx'}): {parsed.bounce_detail[:250]}",
         )

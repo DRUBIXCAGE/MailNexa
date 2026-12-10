@@ -53,6 +53,20 @@ services:
       TEMPLATE_STORAGE_DIR: /data/templates
       TEMP_FILE_MAX_AGE_SECONDS: ${TEMP_FILE_MAX_AGE_SECONDS:-3600}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
+      APP_BASE_URL: ${APP_BASE_URL:-http://localhost:3000}
+      WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-8}
+      RENDER_CONCURRENCY: ${RENDER_CONCURRENCY:-2}
+      DEFAULT_PER_MINUTE_LIMIT: ${DEFAULT_PER_MINUTE_LIMIT:-30}
+      PER_DAY_LIMIT: ${PER_DAY_LIMIT:-500}
+      PACE_MS: ${PACE_MS:-1000}
+      CB_FAILURE_THRESHOLD: ${CB_FAILURE_THRESHOLD:-5}
+      CB_BASE_BACKOFF_SECONDS: ${CB_BASE_BACKOFF_SECONDS:-60}
+      CB_MAX_BACKOFF_SECONDS: ${CB_MAX_BACKOFF_SECONDS:-900}
+      SMTP_REQUIRE_TLS: ${SMTP_REQUIRE_TLS:-true}
+      AUTH_GATE_ENABLED: ${AUTH_GATE_ENABLED:-true}
+      AUTH_GATE_ALLOW_OVERRIDE: ${AUTH_GATE_ALLOW_OVERRIDE:-true}
+      EMAIL_CHECK_MX: ${EMAIL_CHECK_MX:-true}
+      EMAIL_BLOCK_ROLE_ADDRESSES: ${EMAIL_BLOCK_ROLE_ADDRESSES:-true}
     ports:
       - "127.0.0.1:8000:8000"
     volumes:
@@ -70,7 +84,6 @@ services:
     build:
       context: ./backend
       dockerfile: Dockerfile
-    container_name: mailnexa-worker
     restart: unless-stopped
     depends_on:
       db:
@@ -89,10 +102,24 @@ services:
       TEMP_INVOICE_DIR: /tmp/mailnexa_invoices
       TEMPLATE_STORAGE_DIR: /data/templates
       TEMP_FILE_MAX_AGE_SECONDS: ${TEMP_FILE_MAX_AGE_SECONDS:-3600}
+      APP_BASE_URL: ${APP_BASE_URL:-http://localhost:3000}
+      WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-8}
+      RENDER_CONCURRENCY: ${RENDER_CONCURRENCY:-2}
+      DEFAULT_PER_MINUTE_LIMIT: ${DEFAULT_PER_MINUTE_LIMIT:-30}
+      PER_DAY_LIMIT: ${PER_DAY_LIMIT:-500}
+      PACE_MS: ${PACE_MS:-1000}
+      CB_FAILURE_THRESHOLD: ${CB_FAILURE_THRESHOLD:-5}
+      CB_BASE_BACKOFF_SECONDS: ${CB_BASE_BACKOFF_SECONDS:-60}
+      CB_MAX_BACKOFF_SECONDS: ${CB_MAX_BACKOFF_SECONDS:-900}
+      SMTP_REQUIRE_TLS: ${SMTP_REQUIRE_TLS:-true}
+      AUTH_GATE_ENABLED: ${AUTH_GATE_ENABLED:-true}
+      AUTH_GATE_ALLOW_OVERRIDE: ${AUTH_GATE_ALLOW_OVERRIDE:-true}
+      EMAIL_CHECK_MX: ${EMAIL_CHECK_MX:-true}
+      EMAIL_BLOCK_ROLE_ADDRESSES: ${EMAIL_BLOCK_ROLE_ADDRESSES:-true}
     volumes:
       - template_assets:/data/templates
     command: >
-      sh -c "celery -A app.modules.queue.celery_app:celery_app worker --loglevel=info --concurrency=2 -Q celery"
+      sh -c "celery -A app.modules.queue.celery_app:celery_app worker --loglevel=info --concurrency=${WORKER_CONCURRENCY:-8} -Q celery"
 
   beat:
     build:
@@ -117,6 +144,11 @@ services:
       TEMP_INVOICE_DIR: /tmp/mailnexa_invoices
       TEMPLATE_STORAGE_DIR: /data/templates
       TEMP_FILE_MAX_AGE_SECONDS: ${TEMP_FILE_MAX_AGE_SECONDS:-3600}
+      APP_BASE_URL: ${APP_BASE_URL:-http://localhost:3000}
+      WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-8}
+      RENDER_CONCURRENCY: ${RENDER_CONCURRENCY:-2}
+      AUTH_GATE_ENABLED: ${AUTH_GATE_ENABLED:-true}
+      AUTH_CACHE_MAX_AGE_HOURS: ${AUTH_CACHE_MAX_AGE_HOURS:-24}
     volumes:
       - template_assets:/data/templates
     command: >

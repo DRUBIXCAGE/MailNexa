@@ -89,6 +89,7 @@ export interface ProviderPreset {
 export interface SmtpAccount {
   id: string;
   name: string;
+  client_key?: string | null;
   provider: string;
   provider_label: string;
   aws_region: string | null;
@@ -111,6 +112,8 @@ export interface SmtpAccount {
   status: string;
   paused_reason: string | null;
   cooling_until: string | null;
+  cooldown_until?: string | null;
+  consecutive_failures?: number;
   is_default: boolean;
   billing_profile_id?: string | null;
   billing_profile_name?: string | null;
@@ -122,6 +125,7 @@ export interface SmtpAccount {
 
 export interface SmtpAccountPayload {
   name: string;
+  client_key?: string | null;
   provider: string;
   aws_region?: string | null;
   smtp_host: string;
@@ -681,6 +685,45 @@ export interface DeliverabilitySummary {
   recent_bounces: BouncedJob[];
   seed_mailboxes: SeedMailbox[];
   bounce_mailbox: BounceMailbox;
+}
+
+export interface DomainAuthGateItem {
+  domain: string;
+  passed: boolean;
+  override_allowed: boolean;
+  spf_status: string;
+  dkim_status: string;
+  dmarc_status: string;
+  alignment_status: string;
+  source: string | null;
+  stale: boolean;
+  checked_at: string | null;
+  reasons: string[];
+  recommended_fix: string | null;
+}
+
+export interface AuthGateCheck {
+  auth_gate_enabled: boolean;
+  override_allowed: boolean;
+  all_passed: boolean;
+  domains: DomainAuthGateItem[];
+}
+
+export interface DeliverabilitySignal {
+  id: string;
+  provider: string;
+  domain: string;
+  signal_type: string;
+  recipient: string | null;
+  severity: string;
+  summary: string | null;
+  raw_payload: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface HookIngestResult {
+  suppressed_addresses: string[];
+  signal: DeliverabilitySignal;
 }
 
 export interface ImapTestResult {

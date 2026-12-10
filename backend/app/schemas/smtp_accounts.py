@@ -46,8 +46,10 @@ class SmtpAccountIn(BaseModel):
     password: str | None = Field(default=None, max_length=512)
     sender_name: str = Field(default="", max_length=255)
     sender_email: EmailStr
-    per_minute_limit: int = Field(default=20, ge=1, le=10000)
-    daily_limit: int = Field(default=500, ge=1, le=1000000)
+    client_key: str | None = Field(default="", max_length=120)
+    per_minute_limit: int | None = Field(default=None, ge=1, le=10000)
+    daily_limit: int | None = Field(default=None, ge=1, le=1000000)
+    per_day_limit: int | None = Field(default=None, ge=1, le=1000000)
     is_default: bool = False
     billing_profile_id: uuid.UUID | None = None
 
@@ -60,6 +62,11 @@ class SmtpAccountIn(BaseModel):
         if low not in VALID_PROVIDERS:
             raise ValueError(f"Unsupported SMTP provider '{value}'.")
         return low
+
+    @field_validator("client_key")
+    @classmethod
+    def _clean_client_key(cls, value: str | None) -> str:
+        return (value or "").strip()
 
 
 class SmtpAccountTestIn(BaseModel):
@@ -87,8 +94,10 @@ class SmtpAccountOut(BaseModel):
     sender_name: str
     sender_email: str
     sender_domain: str
+    client_key: str = ""
     per_minute_limit: int
     daily_limit: int
+    per_day_limit: int = 500
     sent_last_minute: int = 0
     sent_today: int = 0
     sent_total: int = 0
@@ -97,6 +106,8 @@ class SmtpAccountOut(BaseModel):
     status: str
     paused_reason: str | None = None
     cooling_until: datetime | None = None
+    cooldown_until: datetime | None = None
+    consecutive_failures: int = 0
     is_default: bool = False
     billing_profile_id: uuid.UUID | None = None
     billing_profile_name: str | None = None

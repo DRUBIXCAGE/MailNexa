@@ -369,3 +369,137 @@ def run_live_auth_check(
         "source": "live",
         "raw": parsed,
     }
+
+
+def evaluate_domain_auth_gate(db, domain: str, *, max_age_hours: int | None = None) -> dict:
+    """Evaluate cached SPF + DKIM + DMARC authentication status for a sending domain.
+
+    Returns {allowed, domain, spf, dkim, dmarc, source, checked_at, stale, reason}.
+    """
+    from datetime import datetime, timedelta, timezone
+    from sqlalchemy import select
+    from app.core.config import get_app_settings
+    from app.models.deliverability import AuthResult
+
+    norm = (domain or "").strip().lower()
+    if not norm:
+        return {
+            "allowed": False,
+            "domain": "",
+            "spf": "MISSING",
+            "dkim": "MISSING",
+            "dmarc": "MISSING",
+            "source": "none",
+            "checked_at": None,
+            "stale": True,
+            "reason": "Sending domain is missing; cannot verify SPF/DKIM/DMARC.",
+        }
+
+    app_settings = get_app_settings()
+    age_h = max_age_hours if max_age_hours is not None else app_settings.auth_cache_max_age_hours
+    cutoff = datetime.now(timezone.utc) - timedelta(hours=age_h)
+
+    rows = list(
+        db.execute(
+            select(AuthResult)
+            .where(AuthResult.domain == norm)
+            .order_by(AuthResult.created_at.desc())
+            .limit(10)
+        ).scalars()
+    )
+    if not rows:
+        return {
+            "allowed": False,
+            "domain": norm,
+            "spf": "MISSING",
+            "dkim": "MISSING",
+            "dmarc": "MISSING",
+            "source": "none",
+            "checked_at": None,
+            "stale": True,
+            "reason": (
+                f"Auth gate blocked batch for '{norm}': no passing SPF/DKIM/DMARC check is cached yet. "
+                "Run Deliverability checks first or enable explicit override."
+            ),
+        }
+
+    # Prefer fresh live result over fresh DNS result; fallback to latest row
+    def _is_fresh(r: AuthResult) -> bool:
+        ts = r.created_at
+        if ts.tzinfo is None:
+            ts = ts.replace(tzinfo=timezone.utc)
+        return ts >= cutoff
+
+    fresh_live = next((r for r in rows if r.source == "live" and _is_fresh(r)), None)
+    fresh_dns = next((r for r in rows if _is_fresh(r)), None)
+    chosen = fresh_live or fresh_dns or rows[0]
+    stale = not _is_fresh(chosen)
+
+    spf = (chosen.spf or "MISSING").upper()
+    dkim = (chosen.dkim or "MISSING").upper()
+    dmarc = (chosen.dmarc or "MISSING").upper()
+    passing = spf == "PASS" and dkim == "PASS" and dmarc == "PASS" and not stale
+
+    reason = ""
+    if not passing:
+        bad = []
+        if spf != "PASS":
+            bad.append(f"SPF={spf}")
+        if dkim != "PASS":
+            bad.append(f"DKIM={dkim}")
+        if dmarc != "PASS":
+            bad.append(f"DMARC={dmarc}")
+        if stale:
+            bad.append(f"cached check older than {age_h}h")
+        reason = (
+            f"Auth gate blocked send for '{norm}' ({', '.join(bad)}). "
+            "Verify SPF, DKIM, and DMARC on Deliverability or pass explicit override."
+        )
+
+    return {
+        "allowed": passing,
+        "domain": norm,
+        "spf": spf,
+        "dkim": dkim,
+        "dmarc": dmarc,
+        "source": chosen.source,
+        "checked_at": chosen.created_at.isoformat() if chosen.created_at else None,
+        "stale": stale,
+        "reason": reason,
+    }
+
+
+def refresh_all_domain_auth_caches(db) -> list[dict]:
+    """Scheduled refresh: inspect active sending domains via DNS and persist cached AuthResult rows."""
+    from sqlalchemy import select
+    from app.models.deliverability import AuthResult
+    from app.models.smtp_account import SmtpAccount
+
+    domains = sorted(
+        {
+            (d or "").strip().lower()
+            for d in db.execute(select(SmtpAccount.sender_domain)).scalars()
+            if (d or "").strip()
+        }
+    )
+    results = []
+    for dom in domains:
+        try:
+            dns_res = check_domain_auth_dns(dom)
+            rec = AuthResult(
+                domain=dom,
+                dkim_selector=dns_res.get("dkim_selector"),
+                spf=dns_res["spf"],
+                dkim=dns_res["dkim"],
+                dmarc=dns_res["dmarc"],
+                alignment=dns_res.get("alignment", "UNKNOWN"),
+                source="dns",
+                raw=dns_res.get("raw", {}),
+            )
+            db.add(rec)
+            results.append({"domain": dom, "spf": rec.spf, "dkim": rec.dkim, "dmarc": rec.dmarc})
+        except Exception as exc:
+            results.append({"domain": dom, "error": str(exc)})
+    if domains:
+        db.commit()
+    return results

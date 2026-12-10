@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { StatusBadge } from "@/components/StatusBadge";
 import { TruncatedText } from "@/components/TruncatedText";
+import { FblSignalsCard } from "@/components/FblSignalsCard";
 import { api } from "@/lib/api";
 import { formatDateTime } from "@/lib/format";
 import type {
@@ -990,6 +991,8 @@ export default function DeliverabilityPage() {
           )}
         </section>
       </div>
+
+      <FblSignalsCard />
     </div>
   );
 }

@@ -2,14 +2,15 @@ from __future__ import annotations
 
 import logging
 import random
+import secrets
 import socket
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.core.config import get_app_settings
 from app.core.crypto import CryptoConfigurationError, SecretDecryptionError
@@ -17,10 +18,16 @@ from app.core.database import SessionLocal
 from app.models.deliverability import BounceMailbox
 from app.models.email_job import EmailJob
 from app.models.import_batch import ImportBatch
-from app.models.reliability import DeadLetter, JobIdempotency
+from app.models.reliability import DeadLetter, JobIdempotency, Outbox
 from app.models.settings import Settings
 from app.models.smtp_account import SmtpAccount
 from app.models.templates import InvoiceTemplate, TemplateFont, TemplateVersion
+from app.modules.queue.concurrency import (
+    acquire_render_slot,
+    record_account_failure,
+    record_account_success,
+    select_account_from_pool,
+)
 from app.modules.queue.outbox import dispatch_pending_outbox, enqueue_outbox_event
 from app.modules.queue.rate_limiter import acquire_send_tokens
 from app.modules.queue.suppression import add_suppression, is_suppressed
@@ -30,11 +37,11 @@ from app.modules.templates.html_engine import (
     resolve_business_profile,
 )
 from app.modules.templates.renderer import render_invoice_pdf_to_temp_for_order, resolve_render_target
+from app.services.email_validation import validate_recipient_email
 from app.services.invoice_pdf_service import cleanup_job_temp_dir, sweep_stale_temp_invoices
 from app.services.order_service import record_order_audit
 from app.services.send_service import load_smtp_config
 from app.services.smtp_account_service import (
-    acquire_account_send_slot,
     load_smtp_config_for_account,
     pause_account_on_smtp_error,
 )
@@ -68,7 +75,19 @@ def is_permanent_smtp_error(smtp_code: int | None, state: str, error_detail: str
     if state == "REJECTED" and smtp_code is None:
         return True
     low = (error_detail or "").lower()
-    if any(tok in low for tok in ("user unknown", "no such user", "invalid address", "550 ", "553 ")):
+    if any(
+        tok in low
+        for tok in (
+            "user unknown",
+            "no such user",
+            "invalid address",
+            "550 ",
+            "553 ",
+            "tls is required",
+            "smtp_require_tls",
+            "starttls/ssl",
+        )
+    ):
         return True
     return False
 
@@ -131,7 +150,7 @@ def execute_email_job(
         if job is None:
             return {"status": "missing"}
 
-        if job.state in ("ACCEPTED", "SUPPRESSED", "CANCELLED", "UNKNOWN"):
+        if job.state in ("ACCEPTED", "SUPPRESSED", "CANCELLED", "UNKNOWN", "INVALID"):
             return {"status": "terminal_skip", "state": job.state}
 
         if not claim_job_idempotency(db, job.id, purpose):
@@ -165,14 +184,34 @@ def execute_email_job(
             db.commit()
             return {"status": "suppressed"}
 
-        # 3. Per-account hard caps (per_minute_limit & daily_limit) + domain alignment + cooling/pause
-        account_id = job.smtp_account_id or (job.order.smtp_account_id if job.order else None)
+        # 2b. Pre-send email hygiene check (B4: RFC syntax + MX + disposable/role blocklist)
+        validation = validate_recipient_email(job.recipient)
+        if not validation.valid:
+            now = datetime.now(timezone.utc)
+            job.state = "INVALID"
+            job.error_detail = f"Invalid recipient ({validation.category}): {validation.reason}"
+            job.completed_at = now
+            job.lease_owner = None
+            job.lease_until = None
+            if job.invoice is not None:
+                job.invoice.send_status = "INVALID"
+            if job.order is not None:
+                job.order.status = "INVALID"
+            db.commit()
+            logger.info("recipient_validation_blocked job_id=%s recipient=%s reason=%s", job.id, job.recipient, validation.reason)
+            return {"status": "invalid", "error": validation.reason}
+
+        # 3. Client/domain sending pool + token-bucket + pacing + circuit breaker (A1-A6)
+        preferred_acct_id = job.smtp_account_id or (job.order.smtp_account_id if job.order else None)
         assigned_account: SmtpAccount | None = None
-        if account_id is not None:
-            assigned_account = db.execute(
-                select(SmtpAccount).where(SmtpAccount.id == account_id)
+        pool_domain = (job.sending_domain or (job.order.sending_domain if job.order else "") or "").strip().lower()
+        pool_client_key = (job.client_key or (job.order.client_key if job.order else "") or "").strip()
+
+        if preferred_acct_id is not None:
+            preferred_acct = db.execute(
+                select(SmtpAccount).where(SmtpAccount.id == preferred_acct_id)
             ).scalar_one_or_none()
-            if assigned_account is None:
+            if preferred_acct is None:
                 job.state = "FAILED"
                 job.error_detail = "Assigned SMTP account no longer exists. Cannot rotate to another account."
                 job.completed_at = datetime.now(timezone.utc)
@@ -193,10 +232,10 @@ def execute_email_job(
                     batch_acct = db.execute(
                         select(SmtpAccount).where(SmtpAccount.id == imp_batch.smtp_account_id)
                     ).scalar_one_or_none()
-                    if batch_acct and batch_acct.sender_domain != assigned_account.sender_domain:
+                    if batch_acct and batch_acct.sender_domain != preferred_acct.sender_domain:
                         job.state = "FAILED"
                         job.error_detail = (
-                            f"Blocked: SMTP sender domain '{assigned_account.sender_domain}' does not match "
+                            f"Blocked: SMTP sender domain '{preferred_acct.sender_domain}' does not match "
                             f"import batch domain '{batch_acct.sender_domain}'."
                         )
                         job.completed_at = datetime.now(timezone.utc)
@@ -208,37 +247,124 @@ def execute_email_job(
                         db.commit()
                         return {"status": "domain_mismatch", "error": job.error_detail}
 
-            acct_allowed, acct_wait, acct_reason = acquire_account_send_slot(db, account_id)
-            if not acct_allowed:
-                delay_s = max(60.0, acct_wait) if (acct_reason or "").startswith("PAUSED:") else max(2.0, acct_wait)
-                next_time = datetime.now(timezone.utc) + timedelta(seconds=delay_s)
-                cool_purpose = f"{purpose}_cool_{uuid.uuid4().hex[:6]}"
+            if not pool_domain:
+                pool_domain = (
+                    (preferred_acct.sender_domain or "").strip().lower()
+                    or (preferred_acct.sender_email.split("@", 1)[1].strip().lower() if "@" in preferred_acct.sender_email else "")
+                )
+            if not pool_client_key:
+                pool_client_key = (preferred_acct.client_key or "").strip()
+
+        if pool_domain or preferred_acct_id is not None:
+            if not pool_domain:
+                job.state = "FAILED"
+                job.error_detail = "Sending domain is missing for pool selection."
+                job.completed_at = datetime.now(timezone.utc)
+                if job.invoice is not None:
+                    job.invoice.send_status = "FAILED"
+                if job.order is not None:
+                    job.order.status = "FAILED"
+                _upsert_dead_letter(db, job, job.error_detail)
+                db.commit()
+                return {"status": "failed", "error": job.error_detail}
+
+            selected_acct, retry_at_utc, defer_reason = select_account_from_pool(
+                db,
+                sending_domain=pool_domain,
+                client_key=pool_client_key,
+                preferred_account_id=preferred_acct_id,
+                now_utc=datetime.now(timezone.utc),
+            )
+            if selected_acct is None:
+                retry_dt = retry_at_utc or (datetime.now(timezone.utc) + timedelta(seconds=60))
+                # A3 work-conserving deferral: release this idempotency claim and revert outbox row
+                # with available_at = earliest pool window reset so sweep skips until ready and
+                # moves immediately to other clients' jobs without incrementing attempt_count.
+                db.execute(
+                    delete(JobIdempotency).where(
+                        JobIdempotency.job_id == job.id,
+                        JobIdempotency.purpose == purpose,
+                    )
+                )
+                outbox_row = db.execute(
+                    select(Outbox).where(
+                        Outbox.aggregate == "email_job",
+                        Outbox.aggregate_id == str(job.id),
+                        Outbox.idempotency_key == purpose,
+                    )
+                ).scalar_one_or_none()
+                if outbox_row is not None:
+                    outbox_row.status = "pending"
+                    outbox_row.dispatched_at = None
+                    outbox_row.available_at = retry_dt
+                else:
+                    enqueue_outbox_event(
+                        db,
+                        aggregate="email_job",
+                        aggregate_id=str(job.id),
+                        event_type="send_invoice",
+                        idempotency_key=purpose,
+                        payload={"job_id": str(job.id), "purpose": purpose},
+                        available_at=retry_dt,
+                    )
                 job.state = "QUEUED"
-                job.next_attempt_at = next_time
-                job.error_detail = acct_reason
+                job.next_attempt_at = retry_dt
+                job.error_detail = defer_reason
+                job.lease_owner = None
+                job.lease_until = None
                 if job.invoice is not None:
                     job.invoice.send_status = "QUEUED"
-                enqueue_outbox_event(
-                    db,
-                    aggregate="email_job",
-                    aggregate_id=str(job.id),
-                    event_type="send_invoice",
-                    idempotency_key=cool_purpose,
-                    payload={
-                        "job_id": str(job.id),
-                        "purpose": cool_purpose,
-                        "dispatch_after": next_time.isoformat(),
-                    },
-                    available_at=next_time,
-                )
+                if (
+                    preferred_acct is not None
+                    and preferred_acct.status == "ACTIVE"
+                    and defer_reason
+                    and ("limit reached" in defer_reason.lower() or "cooling" in defer_reason.lower())
+                ):
+                    preferred_acct.status = "COOLING"
+                    preferred_acct.cooling_until = retry_dt
+                    preferred_acct.paused_reason = defer_reason
                 db.commit()
+                logger.info(
+                    "pool_deferred job_id=%s domain=%s available_at=%s reason=%s",
+                    job.id,
+                    pool_domain,
+                    retry_dt.isoformat(),
+                    defer_reason,
+                )
                 return {
-                    "status": "paused" if (acct_reason or "").startswith("PAUSED:") else "cooling",
-                    "countdown": delay_s,
-                    "reason": acct_reason,
+                    "status": "deferred",
+                    "available_at": retry_dt.isoformat(),
+                    "reason": defer_reason,
                 }
 
-        # 3b. Token-bucket pacing (recipient domain + connection)
+            # Double-check hard domain guardrail before accepting pool choice
+            selected_domain = (
+                (selected_acct.sender_domain or "").strip().lower()
+                or (selected_acct.sender_email.split("@", 1)[1].strip().lower() if "@" in selected_acct.sender_email else "")
+            )
+            if selected_domain != pool_domain:
+                job.state = "FAILED"
+                job.error_detail = (
+                    f"Hard guardrail blocked cross-domain send: account domain '{selected_domain}' != job domain '{pool_domain}'."
+                )
+                job.completed_at = datetime.now(timezone.utc)
+                if job.invoice is not None:
+                    job.invoice.send_status = "FAILED"
+                if job.order is not None:
+                    job.order.status = "FAILED"
+                _upsert_dead_letter(db, job, job.error_detail)
+                db.commit()
+                return {"status": "domain_mismatch", "error": job.error_detail}
+
+            assigned_account = selected_acct
+            job.smtp_account_id = assigned_account.id
+            job.sending_domain = pool_domain
+            if pool_client_key:
+                job.client_key = pool_client_key
+
+        account_id = assigned_account.id if assigned_account is not None else None
+
+        # 3b. Recipient-domain & connection rate limits
         allowed, wait_seconds = acquire_send_tokens(db, job.recipient)
         if not allowed:
             next_time = datetime.now(timezone.utc) + timedelta(seconds=wait_seconds)
@@ -271,6 +397,8 @@ def execute_email_job(
         job.lease_until = now + timedelta(seconds=app_settings.worker_lease_seconds)
         if not job.envelope_token:
             job.envelope_token = f"mn-{uuid.uuid4().hex[:16]}"
+        if not job.unsubscribe_token:
+            job.unsubscribe_token = secrets.token_urlsafe(24)
         if job.invoice is not None:
             job.invoice.send_status = "SENDING"
         db.commit()
@@ -305,19 +433,23 @@ def execute_email_job(
                 output_format_override=batch_output_override,
             )
             biz_profile = resolve_business_profile(db, order=job.order, settings_row=settings_row)
-            job_dir, pdf_path, pdf_bytes, tpl_ver_id, resolved_output = render_invoice_pdf_to_temp_for_order(
-                job.order,
-                job.invoice,
-                version=target.version,
-                sender_name=cfg.sender_name,
-                sender_email=cfg.sender_email,
-                base_temp_dir=base_temp_dir,
-                job_id=str(job.id),
-                business_profile=biz_profile,
-                output_format_override=target.output_format,
-                default_output_format=default_output,
-                custom_fonts=custom_fonts,
-            )
+            with acquire_render_slot():
+                job_dir, pdf_path, pdf_bytes, tpl_ver_id, resolved_output = render_invoice_pdf_to_temp_for_order(
+                    job.order,
+                    job.invoice,
+                    version=target.version,
+                    sender_name=cfg.sender_name,
+                    sender_email=cfg.sender_email,
+                    base_temp_dir=base_temp_dir,
+                    job_id=str(job.id),
+                    business_profile=biz_profile,
+                    output_format_override=target.output_format,
+                    default_output_format=default_output,
+                    custom_fonts=custom_fonts,
+                )
+                inline_png = None
+                if settings_row and settings_row.embed_invoice_image:
+                    inline_png = render_pdf_first_page_png(pdf_bytes, dpi=150)
             job.template_version_id = uuid.UUID(tpl_ver_id) if tpl_ver_id else None
             job.template_label = target.template_label
             job.output_format = resolved_output
@@ -334,10 +466,6 @@ def execute_email_job(
                 reason="Used active template & format" if target.uses_active_template else "Used order recorded template & format",
             )
 
-            inline_png = None
-            if settings_row and settings_row.embed_invoice_image:
-                inline_png = render_pdf_first_page_png(pdf_bytes, dpi=150)
-
             envelope_from: str | None = None
             bounce_cfg = db.execute(select(BounceMailbox)).scalar_one_or_none()
             if bounce_cfg and bounce_cfg.use_verp and "@" in bounce_cfg.email_address:
@@ -352,6 +480,7 @@ def execute_email_job(
                 sender_email=cfg.sender_email,
                 pdf_path=pdf_path,
                 envelope_token=job.envelope_token,
+                unsubscribe_token=job.unsubscribe_token,
                 custom_subject=settings_row.custom_email_subject if settings_row else None,
                 custom_html=settings_row.custom_email_html if settings_row else None,
                 inline_image_png=inline_png,
@@ -366,9 +495,17 @@ def execute_email_job(
 
             result = send_email_via_smtp(cfg, msg, message_id, envelope_from=envelope_from)
             done_at = datetime.now(timezone.utc)
+            acct_domain_log = (
+                (assigned_account.sender_domain or "").strip().lower()
+                if assigned_account is not None
+                else (cfg.sender_email.split("@", 1)[1].strip().lower() if "@" in cfg.sender_email else "")
+            )
             logger.info(
-                "smtp_result job_id=%s order=%s recipient=%s state=%s smtp_code=%s smtp_response=%s",
+                "smtp_result job_id=%s account_id=%s account_domain=%s job_domain=%s order=%s recipient=%s state=%s smtp_code=%s smtp_response=%s",
                 job.id,
+                account_id,
+                acct_domain_log,
+                job.sending_domain or acct_domain_log,
                 job.order.order_number if job.order else None,
                 job.recipient,
                 result.state,
@@ -389,10 +526,17 @@ def execute_email_job(
                 job.invoice.send_status = "ACCEPTED"
                 job.invoice.last_sent_at = done_at
                 job.order.status = "SENT"
+                if account_id is not None:
+                    record_account_success(db, account_id)
                 db.commit()
                 return {"status": "accepted"}
 
             if account_id is not None:
+                cb_tripped, _ = record_account_failure(
+                    db,
+                    account_id,
+                    reason=result.error_detail or result.smtp_response or f"SMTP {result.smtp_code}",
+                )
                 paused, pause_mode = pause_account_on_smtp_error(
                     db,
                     account_id,
@@ -404,6 +548,11 @@ def execute_email_job(
                     job.error_detail = (
                         f"{result.error_detail or result.smtp_response or 'SMTP error'} "
                         f"(Account set to {pause_mode})"
+                    )
+                elif cb_tripped:
+                    job.error_detail = (
+                        f"{result.error_detail or result.smtp_response or 'SMTP error'} "
+                        f"(Circuit breaker opened)"
                     )
 
             permanent = is_permanent_smtp_error(result.smtp_code, result.state, result.error_detail)
@@ -417,7 +566,7 @@ def execute_email_job(
                     add_suppression(
                         db,
                         address=job.recipient,
-                        reason="bounce",
+                        reason="hard_bounce",
                         actor="system",
                         detail=f"Auto-suppressed on permanent SMTP {result.smtp_code}: {result.smtp_response or ''}",
                     )

@@ -6,7 +6,7 @@ import tempfile
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import Field
+from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -14,6 +14,7 @@ class AppSettings(BaseSettings):
     model_config = SettingsConfigDict(env_file=(".env", "../.env"), env_file_encoding="utf-8", extra="ignore")
 
     app_name: str = "MailNexa"
+    app_base_url: str = Field(default="http://localhost:3000")
     database_url: str = Field(
         default="postgresql+psycopg://mailnexa:mailnexa_dev_password@localhost:5432/mailnexa"
     )
@@ -31,6 +32,30 @@ class AppSettings(BaseSettings):
     temp_file_max_age_seconds: int = Field(default=3600, ge=60)
     worker_lease_seconds: int = Field(default=60, ge=15, le=600)
     default_max_attempts: int = Field(default=4, ge=1, le=10)
+    worker_concurrency: int = Field(default=8, ge=1, le=64)
+    render_concurrency: int = Field(default=2, ge=1, le=16)
+    default_per_minute_limit: int = Field(default=20, ge=1, le=10000)
+    default_daily_limit: int = Field(
+        default=500,
+        ge=1,
+        le=1000000,
+        validation_alias=AliasChoices("DEFAULT_DAILY_LIMIT", "PER_DAY_LIMIT", "default_daily_limit"),
+    )
+    smtp_pace_ms: int = Field(
+        default=1000,
+        ge=0,
+        le=60000,
+        validation_alias=AliasChoices("PACE_MS", "SMTP_PACE_MS", "smtp_pace_ms"),
+    )
+    cb_failure_threshold: int = Field(default=5, ge=1, le=50)
+    cb_base_backoff_seconds: int = Field(default=60, ge=5, le=3600)
+    cb_max_backoff_seconds: int = Field(default=1800, ge=30, le=86400)
+    smtp_require_tls: bool = Field(default=True)
+    auth_gate_enabled: bool = Field(default=True)
+    auth_gate_allow_override: bool = Field(default=True)
+    auth_cache_max_age_hours: int = Field(default=24, ge=1, le=168)
+    email_check_mx: bool = Field(default=True)
+    email_block_role_addresses: bool = Field(default=True)
     cors_origins: str = Field(default="http://localhost:3000,http://127.0.0.1:3000")
     smtp_timeout_seconds: int = Field(default=20, ge=3, le=120)
 

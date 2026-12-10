@@ -17,9 +17,19 @@ def _build_engine():
     connect_args = {}
     if settings.database_url.startswith("sqlite"):
         connect_args["check_same_thread"] = False
+        return create_engine(
+            settings.database_url,
+            pool_pre_ping=True,
+            future=True,
+            connect_args=connect_args,
+        )
+    pool_size = max(12, settings.worker_concurrency + 4)
+    max_overflow = max(12, settings.worker_concurrency * 2)
     return create_engine(
         settings.database_url,
         pool_pre_ping=True,
+        pool_size=pool_size,
+        max_overflow=max_overflow,
         future=True,
         connect_args=connect_args,
     )

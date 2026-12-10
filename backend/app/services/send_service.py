@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import secrets
 import threading
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -24,6 +25,7 @@ from app.models.reliability import Outbox
 from app.models.settings import Settings
 from app.models.smtp_account import SmtpAccount
 from app.models.templates import TemplateFont
+from app.modules.deliverability.auth_check import evaluate_domain_auth_gate
 from app.modules.queue.outbox import dispatch_pending_outbox, enqueue_outbox_event
 from app.modules.templates.html_engine import (
     TemplateRenderError,
@@ -92,6 +94,14 @@ def load_smtp_config(db: Session, smtp_account_id: uuid.UUID | None = None) -> S
     )
 
 
+class AuthGateBlockedError(ValueError):
+    """Raised when SPF/DKIM/DMARC authentication gate blocks batch dispatch."""
+
+
+def _generate_unsubscribe_token() -> str:
+    return secrets.token_urlsafe(24)
+
+
 def create_send_batch(
     db: Session,
     *,
@@ -99,6 +109,7 @@ def create_send_batch(
     order_ids: list[uuid.UUID] | None = None,
     invoice_output_override: str | None = None,
     use_active_template: bool | None = None,
+    override_auth_gate: bool = False,
 ) -> tuple[SendBatch, bool]:
     """Create an idempotent batch of QUEUED email jobs for eligible orders.
 
@@ -141,6 +152,9 @@ def create_send_batch(
 
     # Resolve & validate strict SMTP account + domain alignment per order before queueing
     resolved_acct_ids: list[uuid.UUID | None] = []
+    resolved_client_keys: list[str] = []
+    resolved_domains: list[str | None] = []
+    fallback_domain: str | None = None
     for order in eligible_orders:
         order_acct_id = order.smtp_account_id or (default_or_single_acct.id if default_or_single_acct else None)
         if order_acct_id is None and len(all_accts) > 1:
@@ -148,11 +162,21 @@ def create_send_batch(
                 f"Order {order.order_number} has no assigned SMTP account. Assign one before sending."
             )
         if order_acct_id is None:
-            load_smtp_config(db)
+            fallback_cfg = load_smtp_config(db)
+            order_client_key = (order.client_key or "").strip()
+            if fallback_domain is None and "@" in fallback_cfg.sender_email:
+                fallback_domain = fallback_cfg.sender_email.split("@", 1)[1].strip().lower()
+            order_domain = (order.sending_domain or fallback_domain or "").strip().lower() or None
         else:
             order_acct = acct_map.get(order_acct_id)
             if order_acct is None:
                 raise ValueError(f"Assigned SMTP account for order {order.order_number} no longer exists.")
+            order_client_key = (order_acct.client_key or order.client_key or "").strip()
+            order_domain = (
+                (order_acct.sender_domain or "").strip().lower()
+                or (order_acct.sender_email.split("@", 1)[1].strip().lower() if "@" in order_acct.sender_email else "")
+                or (order.sending_domain or "").strip().lower()
+            ) or None
             if order.import_batch_id is not None:
                 imp_batch = db.execute(
                     select(ImportBatch).where(ImportBatch.id == order.import_batch_id)
@@ -165,6 +189,32 @@ def create_send_batch(
                             f"'{order_acct.sender_domain}' does not match batch domain '{batch_acct.sender_domain}'."
                         )
         resolved_acct_ids.append(order_acct_id)
+        resolved_client_keys.append(order_client_key)
+        resolved_domains.append(order_domain)
+
+    # B1: Authentication enforcement gate per distinct sending domain
+    app_settings = get_app_settings()
+    if app_settings.auth_gate_enabled:
+        distinct_domains = sorted({d for d in resolved_domains if d})
+        for domain in distinct_domains:
+            gate = evaluate_domain_auth_gate(db, domain)
+            if not gate.get("allowed"):
+                if override_auth_gate and app_settings.auth_gate_allow_override:
+                    logger.warning(
+                        "auth_gate_overridden domain=%s reason=%s",
+                        domain,
+                        gate.get("reason") or "",
+                    )
+                else:
+                    reason_text = gate.get("reason") or "SPF/DKIM/DMARC check missing or failing."
+                    hint = (
+                        " You can check 'Override authentication gate' to send anyway, or pass Deliverability auth checks first."
+                        if app_settings.auth_gate_allow_override
+                        else ""
+                    )
+                    raise AuthGateBlockedError(
+                        f"Authentication gate blocked dispatch for '{domain}': {reason_text}{hint}"
+                    )
 
     distinct_accts = {aid for aid in resolved_acct_ids if aid is not None}
     batch_acct_id = next(iter(distinct_accts)) if len(distinct_accts) == 1 else None
@@ -187,20 +237,32 @@ def create_send_batch(
         return existing, True
 
     created_jobs: list[EmailJob] = []
-    for order, acct_id in zip(eligible_orders, resolved_acct_ids):
+    for order, acct_id, client_key, sending_domain in zip(
+        eligible_orders,
+        resolved_acct_ids,
+        resolved_client_keys,
+        resolved_domains,
+    ):
         assert order.invoice is not None
         order.invoice.send_status = "QUEUED"
         order.status = "QUEUED"
         if order.smtp_account_id is None and acct_id is not None:
             order.smtp_account_id = acct_id
+        if not order.client_key and client_key:
+            order.client_key = client_key
+        if not order.sending_domain and sending_domain:
+            order.sending_domain = sending_domain
         job = EmailJob(
             batch_id=batch.id,
             order_id=order.id,
             invoice_id=order.invoice.id,
             smtp_account_id=acct_id,
+            client_key=client_key,
+            sending_domain=sending_domain,
             is_test_email=False,
             recipient=order.customer.email,
             envelope_token=f"mn-{uuid.uuid4().hex[:16]}",
+            unsubscribe_token=_generate_unsubscribe_token(),
             max_attempts=get_app_settings().default_max_attempts,
             state="QUEUED",
         )
@@ -627,13 +689,19 @@ def resend_from_history(
         raise ValueError("Cancelled orders cannot be resent.")
 
     acct_id = orig.order.smtp_account_id or orig.smtp_account_id
+    acct_client_key: str = ""
+    acct_sending_domain: str | None = None
     if acct_id is not None:
         acct = db.execute(select(SmtpAccount).where(SmtpAccount.id == acct_id)).scalar_one_or_none()
         if acct is None:
             raise ValueError("Assigned SMTP account for this order no longer exists.")
         load_smtp_config_for_account(db, acct)
+        acct_client_key = (acct.client_key or "").strip()
+        acct_sending_domain = (acct.sender_domain or "").strip().lower() or None
     else:
-        load_smtp_config(db)
+        cfg_single = load_smtp_config(db)
+        if "@" in cfg_single.sender_email:
+            acct_sending_domain = cfg_single.sender_email.split("@", 1)[1].strip().lower() or None
 
     idem = idempotency_key or f"resend-{orig.id}-{uuid.uuid4().hex[:8]}"
     existing = db.execute(select(SendBatch).where(SendBatch.idempotency_key == idem)).scalar_one_or_none()
@@ -660,9 +728,12 @@ def resend_from_history(
         order_id=orig.order.id,
         invoice_id=orig.invoice.id,
         smtp_account_id=acct_id,
+        client_key=acct_client_key or orig.order.client_key or "",
+        sending_domain=acct_sending_domain or orig.order.sending_domain,
         is_test_email=False,
         recipient=orig.order.customer.email,
         envelope_token=f"mn-{uuid.uuid4().hex[:16]}",
+        unsubscribe_token=_generate_unsubscribe_token(),
         max_attempts=get_app_settings().default_max_attempts,
         state="QUEUED",
     )
@@ -707,13 +778,17 @@ def send_test_email_to_self(
     cfg = load_smtp_config(db, smtp_account_id=smtp_account_id)
     recipient = (recipient_override or cfg.sender_email).strip().lower()
 
+    unsub_token = _generate_unsubscribe_token()
+    test_domain = cfg.sender_email.split("@", 1)[1].strip().lower() if "@" in cfg.sender_email else None
     job = EmailJob(
         batch_id=None,
         order_id=None,
         invoice_id=None,
         smtp_account_id=smtp_account_id,
+        sending_domain=test_domain,
         is_test_email=True,
         recipient=recipient,
+        unsubscribe_token=unsub_token,
         state="SENDING",
         started_at=datetime.now(timezone.utc),
     )
@@ -725,6 +800,7 @@ def send_test_email_to_self(
         sender_name=cfg.sender_name,
         sender_email=cfg.sender_email,
         recipient=recipient,
+        unsubscribe_token=unsub_token,
     )
     result = send_email_via_smtp(cfg, msg, message_id)
 

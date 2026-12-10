@@ -67,13 +67,20 @@ export default function DashboardPage() {
 
   const handleConfirmSend = async (
     invoiceOutput?: InvoiceOutputFormat,
-    useActiveTemplate?: boolean
+    useActiveTemplate?: boolean,
+    overrideAuthGate?: boolean
   ) => {
     if (sendingBatch) return;
     setSendingBatch(true);
     setSendBatchError(null);
     try {
-      const res = await api.sendBatch(idempotencyKey, undefined, invoiceOutput, useActiveTemplate);
+      const res = await api.sendBatch(
+        idempotencyKey,
+        undefined,
+        invoiceOutput,
+        useActiveTemplate,
+        overrideAuthGate
+      );
       setConfirmOpen(false);
       const okMsg = res.already_submitted
         ? `Batch was already queued (${res.total_jobs} jobs). Duplicate send prevented.`

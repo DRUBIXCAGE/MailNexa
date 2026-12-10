@@ -4,6 +4,7 @@ from app.models.deliverability import (
     AuthResult,
     BlocklistCheck,
     BounceMailbox,
+    DeliverabilitySignal,
     InboxTest,
     SeedMailbox,
 )
@@ -37,6 +38,7 @@ __all__ = [
     "BounceMailbox",
     "Customer",
     "DeadLetter",
+    "DeliverabilitySignal",
     "EmailJob",
     "ImportBatch",
     "ImportRow",

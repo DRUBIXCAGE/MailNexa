@@ -23,6 +23,11 @@ const STATUS_MAP: Record<string, { label: string; dotClass: string; textClass: s
     dotClass: "bg-red-600 dark:bg-red-400",
     textClass: "text-[var(--danger)] bg-[var(--danger-bg)]",
   },
+  INVALID: {
+    label: "Invalid Email",
+    dotClass: "bg-red-600 dark:bg-red-400",
+    textClass: "text-[var(--danger)] bg-[var(--danger-bg)]",
+  },
   FAILED: {
     label: "Failed",
     dotClass: "bg-red-600 dark:bg-red-400",

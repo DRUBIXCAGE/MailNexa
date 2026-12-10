@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import csv
 import io
+import re
 import uuid
 from datetime import datetime, timedelta, timezone
 
@@ -17,10 +18,22 @@ from app.models.settings import Settings
 from app.models.smtp_account import AccountAuditLog, SmtpAccount, SmtpAccountImportBatch
 from app.modules.providers import SmtpTransportAdapter, get_provider_preset
 from app.schemas.smtp_accounts import VALID_PROVIDERS
-from app.services.csv_import_service import _explain_email_error
 from app.services.smtp_service import SmtpConfig, SmtpTestResult
 
 MASKED_PASSWORD = "••••••"
+
+
+def _validate_sender_email_syntax(raw_email: str) -> str:
+    cleaned = (raw_email or "").strip()
+    if not cleaned:
+        return "Sender email (from_email) is required."
+    if "@" not in cleaned:
+        return "Email is missing the @ sign."
+    try:
+        validate_email(cleaned, check_deliverability=False)
+    except EmailNotValidError:
+        return "Invalid from_email address."
+    return ""
 
 
 def derive_sender_domain(sender_email: str) -> str:
@@ -136,12 +149,15 @@ def create_smtp_account(
     password: str | None,
     sender_name: str,
     sender_email: str,
-    per_minute_limit: int,
-    daily_limit: int,
+    client_key: str = "",
+    per_minute_limit: int | None = None,
+    daily_limit: int | None = None,
     is_default: bool = False,
     billing_profile_id: uuid.UUID | None = None,
 ) -> SmtpAccount:
     app_settings = get_app_settings()
+    eff_per_min = max(1, per_minute_limit if per_minute_limit is not None else app_settings.default_per_minute_limit)
+    eff_daily = max(1, daily_limit if daily_limit is not None else app_settings.default_daily_limit)
     resolved_host = resolve_account_host(provider, smtp_host, aws_region)
     if not resolved_host:
         raise ValueError("SMTP host is required (or specify AWS region for Amazon SES).")
@@ -172,8 +188,9 @@ def create_smtp_account(
         sender_name=sender_name.strip(),
         sender_email=clean_email,
         sender_domain=derive_sender_domain(clean_email),
-        per_minute_limit=max(1, per_minute_limit),
-        daily_limit=max(1, daily_limit),
+        client_key=(client_key or "").strip(),
+        per_minute_limit=eff_per_min,
+        daily_limit=eff_daily,
         status="ACTIVE",
         is_default=is_default,
         billing_profile_id=billing_profile_id,
@@ -184,7 +201,10 @@ def create_smtp_account(
         db,
         account=account,
         action="CREATE_ACCOUNT",
-        detail=f"Provider={provider}, host={resolved_host}:{smtp_port}, domain={account.sender_domain}, limits={per_minute_limit}/min {daily_limit}/day",
+        detail=(
+            f"Provider={provider}, host={resolved_host}:{smtp_port}, domain={account.sender_domain}, "
+            f"client={account.client_key or 'default'}, limits={eff_per_min}/min {eff_daily}/day"
+        ),
     )
     db.commit()
     db.refresh(account)
@@ -205,12 +225,15 @@ def update_smtp_account(
     password: str | None,
     sender_name: str,
     sender_email: str,
-    per_minute_limit: int,
-    daily_limit: int,
+    client_key: str = "",
+    per_minute_limit: int | None = None,
+    daily_limit: int | None = None,
     is_default: bool = False,
     billing_profile_id: uuid.UUID | None = None,
 ) -> SmtpAccount:
     app_settings = get_app_settings()
+    eff_per_min = max(1, per_minute_limit if per_minute_limit is not None else app_settings.default_per_minute_limit)
+    eff_daily = max(1, daily_limit if daily_limit is not None else app_settings.default_daily_limit)
     resolved_host = resolve_account_host(provider, smtp_host, aws_region)
     if not resolved_host:
         raise ValueError("SMTP host is required (or specify AWS region for Amazon SES).")
@@ -237,8 +260,9 @@ def update_smtp_account(
     account.sender_name = sender_name.strip()
     account.sender_email = clean_email
     account.sender_domain = derive_sender_domain(clean_email)
-    account.per_minute_limit = max(1, per_minute_limit)
-    account.daily_limit = max(1, daily_limit)
+    account.client_key = (client_key or "").strip()
+    account.per_minute_limit = eff_per_min
+    account.daily_limit = eff_daily
     account.is_default = is_default
     account.billing_profile_id = billing_profile_id
 
@@ -246,7 +270,10 @@ def update_smtp_account(
         db,
         account=account,
         action="UPDATE_ACCOUNT",
-        detail=f"Provider={provider}, host={resolved_host}:{smtp_port}, domain={account.sender_domain}, limits={per_minute_limit}/min {daily_limit}/day",
+        detail=(
+            f"Provider={provider}, host={resolved_host}:{smtp_port}, domain={account.sender_domain}, "
+            f"client={account.client_key or 'default'}, limits={eff_per_min}/min {eff_daily}/day"
+        ),
     )
     db.commit()
     db.refresh(account)
@@ -519,24 +546,38 @@ def import_smtp_accounts_from_csv(
 
     for row_num, raw_row in enumerate(reader, start=1):
         norm_row = {
-            (k.strip().lower() if k else ""): (v.strip() if v is not None else "")
+            (re.sub(r"[^a-z0-9]+", "_", k.strip().lower()).strip("_") if k else ""): (
+                v.strip() if v is not None else ""
+            )
             for k, v in raw_row.items()
         }
         raw_clean = {str(k.strip()): (v or "") for k, v in raw_row.items() if k is not None}
         errs: list[dict[str, str]] = []
 
-        name = norm_row.get("name") or norm_row.get("account_name") or ""
         provider = (norm_row.get("provider") or "custom_smtp").lower()
         aws_region = norm_row.get("aws_region") or norm_row.get("region") or ""
         host = norm_row.get("host") or norm_row.get("smtp_host") or ""
         port_raw = norm_row.get("port") or norm_row.get("smtp_port") or ""
         tls_raw = norm_row.get("tls") or norm_row.get("security_mode") or "STARTTLS"
         username = norm_row.get("username") or norm_row.get("user") or ""
-        password = norm_row.get("password") or norm_row.get("pass") or ""
+        password = norm_row.get("password") or norm_row.get("pass") or norm_row.get("api_key") or ""
         from_email = norm_row.get("from_email") or norm_row.get("sender_email") or ""
+        name = norm_row.get("name") or norm_row.get("account_name") or norm_row.get("from_name") or from_email
         from_name = norm_row.get("from_name") or norm_row.get("sender_name") or name
-        daily_raw = norm_row.get("daily_limit") or "500"
-        per_min_raw = norm_row.get("per_minute_limit") or "20"
+        client_key = norm_row.get("client_key") or norm_row.get("client") or norm_row.get("store") or ""
+        daily_raw = (
+            norm_row.get("daily_limit")
+            or norm_row.get("per_day_limit")
+            or norm_row.get("max_limit")
+            or norm_row.get("daily_max")
+            or str(app_settings.default_daily_limit)
+        )
+        per_min_raw = (
+            norm_row.get("per_minute_limit")
+            or norm_row.get("rpm")
+            or norm_row.get("minute_limit")
+            or str(app_settings.default_per_minute_limit)
+        )
 
         if not name:
             errs.append({"field": "name", "message": "Account name is required."})
@@ -563,7 +604,7 @@ def import_smtp_accounts_from_csv(
         if sec_mode == "INVALID":
             errs.append({"field": "tls", "message": f"Unsupported TLS mode '{tls_raw}' (use STARTTLS, SSL_TLS, or NONE)."})
 
-        email_err = _explain_email_error(from_email)
+        email_err = _validate_sender_email_syntax(from_email)
         clean_email = ""
         if email_err:
             errs.append({"field": "from_email", "message": email_err})
@@ -578,7 +619,7 @@ def import_smtp_accounts_from_csv(
             if daily_val < 1:
                 raise ValueError()
         except ValueError:
-            daily_val = 500
+            daily_val = app_settings.default_daily_limit
             errs.append({"field": "daily_limit", "message": f"daily_limit must be a positive integer (got '{daily_raw}')."})
 
         try:
@@ -586,12 +627,69 @@ def import_smtp_accounts_from_csv(
             if per_min_val < 1:
                 raise ValueError()
         except ValueError:
-            per_min_val = 20
+            per_min_val = app_settings.default_per_minute_limit
             errs.append({"field": "per_minute_limit", "message": f"per_minute_limit must be a positive integer (got '{per_min_raw}')."})
 
         if errs:
             rejected_rows.append({"row_number": row_num, "raw_json": raw_clean, "errors_json": errs})
             continue
+
+        # Optional per-row business details & TFN (creates & connects a BillingProfile if any provided)
+        bp_name = norm_row.get("business_name") or norm_row.get("company_name") or norm_row.get("company") or ""
+        bp_email = norm_row.get("business_email") or norm_row.get("billing_email") or ""
+        bp_phone = (
+            norm_row.get("tfn")
+            or norm_row.get("toll_free")
+            or norm_row.get("toll_free_number")
+            or norm_row.get("business_phone")
+            or norm_row.get("phone")
+            or norm_row.get("support_phone")
+            or ""
+        )
+        bp_addr = norm_row.get("business_address") or norm_row.get("company_address") or norm_row.get("address") or ""
+        bp_tax_id = (
+            norm_row.get("tax_id")
+            or norm_row.get("business_ein")
+            or norm_row.get("ein")
+            or norm_row.get("business_tax_id")
+            or norm_row.get("federal_ein")
+            or ""
+        )
+        bp_method = norm_row.get("payment_method") or ""
+        bp_bank = norm_row.get("bank_name") or ""
+        bp_acct = norm_row.get("bank_account_number") or norm_row.get("bank_account") or ""
+        bp_route = norm_row.get("routing_number") or norm_row.get("bank_routing") or ""
+        bp_swift = norm_row.get("swift_code") or ""
+        bp_link = norm_row.get("payment_link") or norm_row.get("payment_url") or ""
+        bp_instr = norm_row.get("payment_instructions") or ""
+        bp_tax_lbl = norm_row.get("default_tax_label") or norm_row.get("tax_label") or ""
+        bp_label = norm_row.get("billing_profile_name") or norm_row.get("profile_name") or ""
+
+        has_business_details = any(
+            [bp_label, bp_name, bp_email, bp_phone, bp_addr, bp_tax_id, bp_method, bp_bank, bp_acct, bp_route, bp_swift, bp_link, bp_instr, bp_tax_lbl]
+        )
+        linked_bp_id: uuid.UUID | None = None
+        if has_business_details:
+            bp = BillingProfile(
+                profile_name=(bp_label or bp_name or bp_phone or f"{name} Billing")[:120],
+                business_name=bp_name,
+                business_email=bp_email.lower() if bp_email else "",
+                business_phone=bp_phone,
+                business_address=bp_addr,
+                tax_id=bp_tax_id,
+                payment_method=bp_method,
+                bank_name=bp_bank,
+                bank_account_number=bp_acct,
+                routing_number=bp_route,
+                swift_code=bp_swift,
+                payment_link=bp_link,
+                payment_instructions=bp_instr,
+                default_tax_label=bp_tax_lbl,
+                is_default=False,
+            )
+            db.add(bp)
+            db.flush()
+            linked_bp_id = bp.id
 
         enc_pw = encrypt_secret(password, app_settings.mailnexa_encryption_key) if password else ""
         acct = SmtpAccount(
@@ -606,10 +704,12 @@ def import_smtp_accounts_from_csv(
             sender_name=from_name,
             sender_email=clean_email,
             sender_domain=derive_sender_domain(clean_email),
+            client_key=client_key,
             per_minute_limit=per_min_val,
             daily_limit=daily_val,
             status="ACTIVE",
             is_default=False,
+            billing_profile_id=linked_bp_id,
         )
         db.add(acct)
         db.flush()
@@ -617,7 +717,10 @@ def import_smtp_accounts_from_csv(
             db,
             account=acct,
             action="CSV_IMPORT_ACCOUNT",
-            detail=f"Imported via CSV '{filename}' ({provider}, {acct.sender_domain})",
+            detail=(
+                f"Imported via CSV '{filename}' ({provider}, {acct.sender_domain}, "
+                f"client={client_key or 'default'}, limits={per_min_val}/min {daily_val}/day)"
+            ),
         )
         created_accounts.append(acct)
 

@@ -1,5 +1,6 @@
 import type {
   AccountAuditLog,
+  AuthGateCheck,
   AutomationOverview,
   BillingProfile,
   BillingProfilePayload,
@@ -9,10 +10,12 @@ import type {
   BusinessProfile,
   CreateInvoiceVersionPayload,
   DashboardSummary,
+  DeliverabilitySignal,
   DeliverabilitySummary,
   DispatchQueuedResult,
   EmailBodySettings,
   EmailJob,
+  HookIngestResult,
   ImapSecurityMode,
   ImapTestResult,
   ImportCommitResponse,
@@ -425,7 +428,8 @@ export const api = {
     idempotencyKey: string,
     orderIds?: string[],
     invoiceOutput?: InvoiceOutputFormat,
-    useActiveTemplate?: boolean
+    useActiveTemplate?: boolean,
+    overrideAuthGate?: boolean
   ): Promise<SendBatchResponse> {
     return request<SendBatchResponse>("/api/emails/send-batch", {
       method: "POST",
@@ -435,6 +439,7 @@ export const api = {
         order_ids: orderIds && orderIds.length > 0 ? orderIds : undefined,
         invoice_output: invoiceOutput || undefined,
         use_active_template: useActiveTemplate,
+        override_auth_gate: overrideAuthGate || undefined,
       }),
     });
   },
@@ -605,6 +610,46 @@ export const api = {
   pollBouncesNow(): Promise<BouncePollResult> {
     return request<BouncePollResult>("/api/deliverability/bounces/poll", {
       method: "POST",
+    });
+  },
+
+  getAuthGateStatus(domains?: string[]): Promise<AuthGateCheck> {
+    const qs =
+      domains && domains.length > 0 ? `?domains=${encodeURIComponent(domains.join(","))}` : "";
+    return request<AuthGateCheck>(`/api/deliverability/auth-gate${qs}`);
+  },
+
+  getFblSignals(limit = 50): Promise<DeliverabilitySignal[]> {
+    return request<DeliverabilitySignal[]>(`/api/deliverability/hooks/fbl-signals?limit=${limit}`);
+  },
+
+  ingestArfComplaint(payload: {
+    raw_report?: string;
+    feedback_type?: string;
+    recipient?: string;
+    domain?: string;
+    summary?: string;
+  }): Promise<HookIngestResult> {
+    return request<HookIngestResult>("/api/deliverability/hooks/arf", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  },
+
+  ingestFblSignal(payload: {
+    provider: string;
+    domain: string;
+    signal_type: string;
+    severity?: string;
+    spam_rate?: number;
+    recipient?: string;
+    summary?: string;
+  }): Promise<HookIngestResult> {
+    return request<HookIngestResult>("/api/deliverability/hooks/fbl-signals", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
     });
   },
 

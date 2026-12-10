@@ -22,6 +22,7 @@ from app.models.templates import (
     TemplateFont,
     TemplateVersion,
 )
+from app.modules.queue.concurrency import acquire_render_slot
 from app.modules.templates.html_engine import (
     resolve_business_profile,
     validate_html_template,
@@ -571,17 +572,18 @@ def preview_template_version_pdf(
     )
 
     custom_fonts = _load_custom_fonts_map(db)
-    pdf_bytes, _, _ = render_invoice_pdf_bytes_for_order(
-        order,
-        invoice,
-        version=ver,
-        sender_name=sender_name,
-        sender_email=sender_email,
-        business_profile=resolve_business_profile(db, settings_row=settings),
-        output_format_override=output_format,
-        default_output_format=default_out,
-        custom_fonts=custom_fonts,
-    )
+    with acquire_render_slot():
+        pdf_bytes, _, _ = render_invoice_pdf_bytes_for_order(
+            order,
+            invoice,
+            version=ver,
+            sender_name=sender_name,
+            sender_email=sender_email,
+            business_profile=resolve_business_profile(db, settings_row=settings),
+            output_format_override=output_format,
+            default_output_format=default_out,
+            custom_fonts=custom_fonts,
+        )
     return Response(
         content=pdf_bytes,
         media_type="application/pdf",

@@ -45,16 +45,19 @@ class EmailJob(Base):
     smtp_account_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("smtp_accounts.id", ondelete="SET NULL"), nullable=True, index=True
     )
+    client_key: Mapped[str] = mapped_column(String(120), nullable=False, default="", index=True)
+    sending_domain: Mapped[str | None] = mapped_column(String(255), nullable=True, index=True)
     is_test_email: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     recipient: Mapped[str] = mapped_column(String(320), nullable=False, index=True)
 
     state: Mapped[str] = mapped_column(
         String(32), nullable=False, default="QUEUED", index=True
-    )  # QUEUED | SENDING | RETRYING | ACCEPTED | REJECTED | FAILED | BOUNCED | SUPPRESSED | UNKNOWN | CANCELLED
+    )  # QUEUED | SENDING | RETRYING | ACCEPTED | REJECTED | FAILED | BOUNCED | SUPPRESSED | INVALID | UNKNOWN | CANCELLED
     smtp_code: Mapped[int | None] = mapped_column(Integer, nullable=True)
     smtp_response: Mapped[str | None] = mapped_column(Text, nullable=True)
     message_id: Mapped[str | None] = mapped_column(String(255), nullable=True, index=True)
     envelope_token: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
+    unsubscribe_token: Mapped[str | None] = mapped_column(String(96), nullable=True, unique=True, index=True)
     template_version_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("template_versions.id", ondelete="SET NULL"), nullable=True
     )

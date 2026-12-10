@@ -269,7 +269,8 @@ export default function OrdersPage() {
 
   const handleConfirmSend = async (
     invoiceOutput?: InvoiceOutputFormat,
-    useActiveTemplate?: boolean
+    useActiveTemplate?: boolean,
+    overrideAuthGate?: boolean
   ) => {
     if (sendingBatch || selectedPendingOrders.length === 0) return;
     setSendingBatch(true);
@@ -280,7 +281,8 @@ export default function OrdersPage() {
         idempotencyKey,
         targetIds,
         invoiceOutput,
-        useActiveTemplate
+        useActiveTemplate,
+        overrideAuthGate
       );
       setConfirmOpen(false);
       const okMsg = res.already_submitted
@@ -407,6 +409,7 @@ export default function OrdersPage() {
               <option value="ACCEPTED">Accepted / Sent</option>
               <option value="BOUNCED">Bounced</option>
               <option value="FAILED">Failed</option>
+              <option value="INVALID">Invalid Email</option>
               <option value="CANCELLED">Cancelled</option>
             </select>
           </div>

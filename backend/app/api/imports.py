@@ -115,13 +115,21 @@ async def upload_csv(
         )
 
     parsed_acct_id: uuid.UUID | None = None
+    parsed_acct_client: str = ""
+    parsed_acct_domain: str | None = None
     if smtp_account_id and smtp_account_id.strip():
         try:
             parsed_acct_id = uuid.UUID(smtp_account_id.strip())
         except ValueError as exc:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid smtp_account_id.") from exc
-        if db.execute(select(SmtpAccount).where(SmtpAccount.id == parsed_acct_id)).scalar_one_or_none() is None:
+        selected_acct = db.execute(select(SmtpAccount).where(SmtpAccount.id == parsed_acct_id)).scalar_one_or_none()
+        if selected_acct is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Selected SMTP account not found.")
+        parsed_acct_client = (selected_acct.client_key or "").strip()
+        parsed_acct_domain = (
+            (selected_acct.sender_domain or "").strip().lower()
+            or (selected_acct.sender_email.split("@", 1)[1].strip().lower() if "@" in selected_acct.sender_email else "")
+        ) or None
 
     parsed_tpl_ver_id: uuid.UUID | None = None
     has_tpl_choice = bool(pin_template)
@@ -151,6 +159,8 @@ async def upload_csv(
     batch = ImportBatch(
         filename=file.filename or "orders.csv",
         smtp_account_id=parsed_acct_id,
+        client_key=parsed_acct_client,
+        sending_domain=parsed_acct_domain,
         template_version_id=parsed_tpl_ver_id,
         output_format=clean_out_fmt,
         template_pinned=has_tpl_choice,
@@ -295,10 +305,19 @@ def update_import_batch_smtp_account(
             )
 
     old_id = batch.smtp_account_id
+    new_client_key = (new_acct.client_key or "").strip()
+    new_sending_domain = (
+        (new_acct.sender_domain or "").strip().lower()
+        or (new_acct.sender_email.split("@", 1)[1].strip().lower() if "@" in new_acct.sender_email else "")
+    ) or None
     batch.smtp_account_id = new_acct.id
+    batch.client_key = new_client_key
+    batch.sending_domain = new_sending_domain
     for ord_row in batch_orders:
         if ord_row.status != "CANCELLED":
             ord_row.smtp_account_id = new_acct.id
+            ord_row.client_key = new_client_key
+            ord_row.sending_domain = new_sending_domain
             record_order_audit(
                 db,
                 order_id=ord_row.id,
@@ -502,6 +521,19 @@ def commit_import_batch(
         )
 
     batch.smtp_account_id = chosen_acct_id
+    chosen_acct = next((a for a in all_accts if a.id == chosen_acct_id), None) if chosen_acct_id else None
+    batch_client_key = (chosen_acct.client_key or "").strip() if chosen_acct else ""
+    batch_sending_domain = (
+        (
+            (chosen_acct.sender_domain or "").strip().lower()
+            or (chosen_acct.sender_email.split("@", 1)[1].strip().lower() if "@" in chosen_acct.sender_email else "")
+        )
+        or None
+        if chosen_acct
+        else None
+    )
+    batch.client_key = batch_client_key
+    batch.sending_domain = batch_sending_domain
 
     if payload is not None and (
         payload.pin_template
@@ -536,6 +568,8 @@ def commit_import_batch(
         grouped_orders,
         import_batch_id=batch.id,
         smtp_account_id=chosen_acct_id,
+        client_key=batch_client_key,
+        sending_domain=batch_sending_domain,
         template_version_id=batch.template_version_id,
         output_format=batch.output_format,
         template_pinned=bool(batch.template_pinned),

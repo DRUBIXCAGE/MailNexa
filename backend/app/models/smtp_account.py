@@ -31,6 +31,7 @@ class SmtpAccount(Base):
     username: Mapped[str] = mapped_column(String(255), nullable=False, default="")
     encrypted_password: Mapped[str] = mapped_column(Text, nullable=False, default="")
 
+    client_key: Mapped[str] = mapped_column(String(120), nullable=False, default="", index=True)
     sender_name: Mapped[str] = mapped_column(String(255), nullable=False, default="")
     sender_email: Mapped[str] = mapped_column(String(320), nullable=False)
     sender_domain: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
@@ -43,6 +44,9 @@ class SmtpAccount(Base):
     )  # ACTIVE | COOLING | PAUSED
     paused_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     cooling_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    cooldown_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
+    consecutive_failures: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     is_default: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     billing_profile_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("billing_profiles.id", ondelete="SET NULL"), nullable=True, index=True

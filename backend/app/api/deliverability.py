@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+import re
 import uuid
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, joinedload
 
@@ -19,11 +20,13 @@ from app.models.deliverability import (
     AuthResult,
     BlocklistCheck,
     BounceMailbox,
+    DeliverabilitySignal,
     InboxTest,
     SeedMailbox,
 )
 from app.models.email_job import EmailJob
 from app.models.settings import Settings
+from app.models.smtp_account import SmtpAccount
 from app.modules.deliverability import (
     ImapConfig,
     assess_deliverability_risk,
@@ -34,15 +37,22 @@ from app.modules.deliverability import (
     run_seed_inbox_placement_test,
     test_imap_connection,
 )
-from app.modules.deliverability.auth_check import parse_authentication_results
+from app.modules.deliverability.auth_check import evaluate_domain_auth_gate, parse_authentication_results
+from app.modules.queue.suppression import add_suppression
 from app.schemas.deliverability import (
+    ArfComplaintIn,
+    AuthGateCheckOut,
     AuthResultOut,
     BlocklistCheckOut,
     BounceMailboxIn,
     BounceMailboxOut,
     BouncePollOut,
     BouncedJobOut,
+    DeliverabilitySignalOut,
     DeliverabilitySummaryOut,
+    DomainAuthGateItemOut,
+    FblSignalIn,
+    HookIngestOut,
     ImapTestOut,
     InboxTestOut,
     RiskAssessmentOut,
@@ -670,3 +680,226 @@ def poll_bounces_now(db: Session = Depends(get_db)) -> BouncePollOut:
         row.last_polled_at = now
         db.commit()
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+
+def _to_signal_out(sig: DeliverabilitySignal) -> DeliverabilitySignalOut:
+    return DeliverabilitySignalOut(
+        id=sig.id,
+        provider=sig.provider,
+        domain=sig.domain_or_ip,
+        signal_type=sig.signal_type,
+        recipient=sig.recipient,
+        severity=sig.status,
+        summary=sig.detail,
+        raw_payload=sig.raw or {},
+        created_at=sig.created_at,
+    )
+
+
+def _extract_arf_fields(raw_report: str) -> dict:
+    """Parse RFC 5965 Abuse Reporting Format (ARF) key-value lines and target addresses."""
+    fields: dict[str, str] = {}
+    recipients: list[str] = []
+    for line in raw_report.splitlines():
+        if ":" not in line:
+            continue
+        k, _, v = line.partition(":")
+        key = k.strip().lower()
+        val = v.strip()
+        if not val:
+            continue
+        if key in ("feedback-type", "reporting-mta", "source-ip", "arrival-date", "user-agent"):
+            fields.setdefault(key, val)
+        if key in ("original-rcpt-to", "final-recipient", "x-original-to", "to"):
+            cleaned = val.replace("rfc822;", "").strip()
+            for match in re.findall(r"[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}", cleaned):
+                low = match.lower()
+                if low not in recipients:
+                    recipients.append(low)
+    return {"fields": fields, "recipients": recipients}
+
+
+@router.get("/auth-gate", response_model=AuthGateCheckOut)
+def get_auth_gate_status(
+    domains: str | None = Query(default=None, description="Comma-separated list of sending domains to check."),
+    db: Session = Depends(get_db),
+) -> AuthGateCheckOut:
+    """Return SPF+DKIM+DMARC auth-gate status per sending domain for pre-send enforcement and UI warnings."""
+    app_settings = get_app_settings()
+    domain_list: list[str] = []
+    if domains and domains.strip():
+        for raw_d in domains.split(","):
+            d = raw_d.strip().lower()
+            if d and d not in domain_list:
+                domain_list.append(d)
+    else:
+        acct_domains = db.execute(select(SmtpAccount.sender_domain)).scalars().all()
+        for d in acct_domains:
+            clean = (d or "").strip().lower()
+            if clean and clean not in domain_list:
+                domain_list.append(clean)
+        if not domain_list:
+            settings_row = db.execute(select(Settings)).scalar_one_or_none()
+            if settings_row and settings_row.sender_email and "@" in settings_row.sender_email:
+                domain_list.append(settings_row.sender_email.split("@", 1)[1].strip().lower())
+
+    items: list[DomainAuthGateItemOut] = []
+    all_passed = True
+    for domain in domain_list:
+        gate = evaluate_domain_auth_gate(db, domain)
+        passed = bool(gate.get("allowed"))
+        if not passed:
+            all_passed = False
+        reason_str = (gate.get("reason") or "").strip()
+        items.append(
+            DomainAuthGateItemOut(
+                domain=gate.get("domain") or domain,
+                passed=passed,
+                override_allowed=bool(app_settings.auth_gate_allow_override),
+                spf_status=gate.get("spf") or "MISSING",
+                dkim_status=gate.get("dkim") or "MISSING",
+                dmarc_status=gate.get("dmarc") or "MISSING",
+                alignment_status="PASS" if passed else "UNKNOWN",
+                source=gate.get("source"),
+                stale=bool(gate.get("stale")),
+                checked_at=gate.get("checked_at"),
+                reasons=[reason_str] if reason_str else [],
+                recommended_fix=(
+                    None
+                    if passed
+                    else f"Verify SPF, DKIM, and DMARC TXT records for {domain} on Deliverability."
+                ),
+            )
+        )
+
+    return AuthGateCheckOut(
+        auth_gate_enabled=bool(app_settings.auth_gate_enabled),
+        override_allowed=bool(app_settings.auth_gate_allow_override),
+        all_passed=all_passed,
+        domains=items,
+    )
+
+
+@router.post("/hooks/arf", response_model=HookIngestOut)
+def ingest_arf_complaint(payload: ArfComplaintIn, db: Session = Depends(get_db)) -> HookIngestOut:
+    """Parse RFC 5965 ARF feedback reports (or JSON complaint events) and auto-suppress complainers."""
+    parsed = _extract_arf_fields(payload.raw_report) if payload.raw_report else {"fields": {}, "recipients": []}
+    fields = parsed["fields"]
+
+    candidates: list[str] = []
+    for addr in ([payload.recipient] if payload.recipient else []) + list(payload.recipients) + list(parsed["recipients"]):
+        if addr:
+            for match in re.findall(r"[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}", addr):
+                low = match.lower()
+                if low not in candidates:
+                    candidates.append(low)
+
+    feedback_type = (fields.get("feedback-type") or payload.feedback_type or "abuse").strip().lower()
+    domain = (payload.domain or "").strip().lower()
+    if not domain and candidates:
+        domain = candidates[0].split("@", 1)[1].lower()
+    domain = domain or "unknown"
+
+    suppressed: list[str] = []
+    should_suppress = feedback_type in ("abuse", "complaint", "fraud", "opt-out", "unsubscribe", "not-spam")
+    for addr in candidates:
+        if should_suppress and feedback_type != "not-spam":
+            add_suppression(
+                db,
+                address=addr,
+                reason="complaint",
+                actor="arf_hook",
+                detail=f"ARF feedback-type={feedback_type}" + (f" mta={fields.get('reporting-mta') or payload.reporting_mta}" if (fields.get("reporting-mta") or payload.reporting_mta) else ""),
+            )
+            suppressed.append(addr)
+
+    summary = (
+        payload.summary
+        or f"ARF {feedback_type} report for {', '.join(candidates) if candidates else 'unknown recipient'}"
+    )
+    sig = DeliverabilitySignal(
+        provider="arf",
+        signal_type=feedback_type,
+        domain_or_ip=domain,
+        recipient=candidates[0] if candidates else None,
+        status="HIGH" if suppressed else "INFO",
+        detail=summary[:1000],
+        raw={
+            "feedback_type": feedback_type,
+            "fields": fields,
+            "recipients": candidates,
+            "source_ip": fields.get("source-ip") or payload.source_ip,
+            "reporting_mta": fields.get("reporting-mta") or payload.reporting_mta,
+        },
+    )
+    db.add(sig)
+    db.commit()
+    db.refresh(sig)
+    return HookIngestOut(suppressed_addresses=suppressed, signal=_to_signal_out(sig))
+
+
+@router.post("/hooks/fbl-signals", response_model=HookIngestOut)
+def ingest_fbl_signal(payload: FblSignalIn, db: Session = Depends(get_db)) -> HookIngestOut:
+    """Ingest Google Postmaster / Microsoft SNDS / FBL reputation & complaint signals."""
+    candidates: list[str] = []
+    for addr in ([payload.recipient] if payload.recipient else []) + list(payload.recipients):
+        if addr and "@" in addr:
+            low = addr.strip().lower()
+            if low not in candidates:
+                candidates.append(low)
+
+    sig_type = payload.signal_type.strip().lower()
+    provider = payload.provider.strip().lower()
+    suppressed: list[str] = []
+    for addr in candidates:
+        add_suppression(
+            db,
+            address=addr,
+            reason="complaint",
+            actor=f"fbl:{provider}",
+            detail=payload.summary or f"{provider} {sig_type} signal",
+        )
+        suppressed.append(addr)
+
+    severity = payload.severity.strip().upper()
+    if payload.spam_rate is not None and payload.spam_rate >= 0.003 and severity in ("INFO", "WARN"):
+        severity = "CRITICAL"
+    elif payload.spam_rate is not None and payload.spam_rate >= 0.001 and severity == "INFO":
+        severity = "WARN"
+
+    summary = payload.summary
+    if not summary:
+        rate_part = f" spam_rate={payload.spam_rate:.4%}" if payload.spam_rate is not None else ""
+        summary = f"{provider} {sig_type} ({severity}){rate_part}"
+
+    sig = DeliverabilitySignal(
+        provider=provider,
+        signal_type=sig_type,
+        domain_or_ip=payload.domain.strip().lower(),
+        recipient=candidates[0] if candidates else None,
+        spam_rate=f"{payload.spam_rate:.6g}" if payload.spam_rate is not None else None,
+        status=severity,
+        detail=summary[:1000],
+        raw={
+            **(payload.raw_payload or {}),
+            **({"spam_rate": payload.spam_rate} if payload.spam_rate is not None else {}),
+            **({"recipients": candidates} if candidates else {}),
+        },
+    )
+    db.add(sig)
+    db.commit()
+    db.refresh(sig)
+    return HookIngestOut(suppressed_addresses=suppressed, signal=_to_signal_out(sig))
+
+
+@router.get("/hooks/fbl-signals", response_model=list[DeliverabilitySignalOut])
+def list_fbl_signals(
+    limit: int = Query(default=50, ge=1, le=200),
+    db: Session = Depends(get_db),
+) -> list[DeliverabilitySignalOut]:
+    rows = list(
+        db.execute(
+            select(DeliverabilitySignal).order_by(DeliverabilitySignal.created_at.desc()).limit(limit)
+        ).scalars()
+    )
+    return [_to_signal_out(r) for r in rows]

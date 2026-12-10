@@ -2,7 +2,8 @@
 
 import { useEffect, useRef, useState } from "react";
 import { StatusBadge } from "./StatusBadge";
-import type { DashboardSummary, InvoiceOutputFormat } from "@/lib/types";
+import { api } from "@/lib/api";
+import type { AuthGateCheck, DashboardSummary, InvoiceOutputFormat } from "@/lib/types";
 
 export interface SendRecipientSummary {
   order_number: string;
@@ -28,7 +29,11 @@ interface ConfirmSendDialogProps {
   submitting: boolean;
   error: string | null;
   onCancel: () => void;
-  onConfirm: (invoiceOutput?: InvoiceOutputFormat, useActiveTemplate?: boolean) => void;
+  onConfirm: (
+    invoiceOutput?: InvoiceOutputFormat,
+    useActiveTemplate?: boolean,
+    overrideAuthGate?: boolean
+  ) => void;
 }
 
 export function ConfirmSendDialog({
@@ -44,6 +49,8 @@ export function ConfirmSendDialog({
   const dialogRef = useRef<HTMLDialogElement>(null);
   const [outputOverride, setOutputOverride] = useState<"" | InvoiceOutputFormat>("");
   const [forceGlobalActive, setForceGlobalActive] = useState(false);
+  const [authGate, setAuthGate] = useState<AuthGateCheck | null>(null);
+  const [overrideAuthGate, setOverrideAuthGate] = useState(false);
 
   const batchBoundCount = recipients?.filter((r) => r.use_active_template === false).length ?? 0;
   const activeCount = (recipients?.length ?? 0) - batchBoundCount;
@@ -59,11 +66,19 @@ export function ConfirmSendDialog({
     if (open && !dialog.open) {
       setOutputOverride("");
       setForceGlobalActive(false);
+      setOverrideAuthGate(false);
+      setAuthGate(null);
+      api.getAuthGateStatus().then(setAuthGate).catch(() => setAuthGate(null));
       dialog.showModal();
     } else if (!open && dialog.open) {
       dialog.close();
     }
   }, [open]);
+
+  const blockedDomains = authGate?.auth_gate_enabled
+    ? authGate.domains.filter((d) => !d.passed)
+    : [];
+  const authGateBlocked = blockedDomains.length > 0 && !overrideAuthGate;
 
   return (
     <dialog
@@ -175,6 +190,32 @@ export function ConfirmSendDialog({
           </select>
         </div>
 
+        {blockedDomains.length > 0 && (
+          <div className="mt-4 rounded-lg border border-[var(--warning)] bg-[var(--warning-bg)] p-3 text-xs text-[var(--warning)]">
+            <p className="font-semibold">
+              Domain authentication gate blocked ({blockedDomains.map((d) => d.domain).join(", ")})
+            </p>
+            <ul className="mt-1 list-disc pl-4 space-y-0.5">
+              {blockedDomains.map((d) => (
+                <li key={d.domain}>
+                  <strong>{d.domain}:</strong> {d.reasons.join("; ")}
+                </li>
+              ))}
+            </ul>
+            {authGate?.override_allowed && (
+              <label className="mt-2.5 flex cursor-pointer items-center gap-2 text-[var(--text-primary)] font-medium">
+                <input
+                  type="checkbox"
+                  checked={overrideAuthGate}
+                  onChange={(e) => setOverrideAuthGate(e.target.checked)}
+                  className="h-4 w-4 accent-[var(--accent)]"
+                />
+                <span>Override authentication gate &amp; send anyway</span>
+              </label>
+            )}
+          </div>
+        )}
+
         {!summary?.smtp_configured && (
           <p className="mt-3 rounded-md border border-[var(--danger)] bg-[var(--danger-bg)] p-3 text-sm text-[var(--danger)]">
             SMTP settings are missing. Configure your SMTP server before sending invoices.
@@ -202,8 +243,14 @@ export function ConfirmSendDialog({
           </button>
           <button
             type="button"
-            disabled={submitting || !summary?.smtp_configured || count === 0}
-            onClick={() => onConfirm(outputOverride || undefined, forceGlobalActive ? true : undefined)}
+            disabled={submitting || !summary?.smtp_configured || count === 0 || authGateBlocked}
+            onClick={() =>
+              onConfirm(
+                outputOverride || undefined,
+                forceGlobalActive ? true : undefined,
+                overrideAuthGate || undefined
+              )
+            }
             className="min-h-[44px] rounded-lg bg-[var(--accent)] px-4 py-2 text-sm font-semibold text-[var(--accent-text)] hover:bg-[var(--accent-hover)] disabled:cursor-not-allowed disabled:opacity-50"
           >
             {submitting ? "Sending batch…" : `Send ${count} invoice${count === 1 ? "" : "s"}`}

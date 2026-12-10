@@ -12,6 +12,7 @@ class SendBatchIn(BaseModel):
     order_ids: list[uuid.UUID] | None = None
     invoice_output: Literal["pdf_text", "pdf_image"] | None = None
     use_active_template: bool | None = None
+    override_auth_gate: bool = False
 
 
 class EmailJobOut(BaseModel):

@@ -261,6 +261,7 @@ def send_invoice_batch(
             order_ids=payload.order_ids,
             invoice_output_override=payload.invoice_output,
             use_active_template=payload.use_active_template,
+            override_auth_gate=payload.override_auth_gate,
         )
     except SmtpNotConfiguredError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc

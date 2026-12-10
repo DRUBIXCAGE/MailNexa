@@ -18,6 +18,7 @@ from app.api import (
     settings,
     smtp_accounts,
     templates,
+    unsubscribe,
 )
 from app.core.config import configure_app_logging, get_app_settings
 from app.modules.templates.html_engine import check_renderer_health
@@ -71,3 +72,4 @@ app.include_router(emails.router)
 app.include_router(deliverability.router)
 app.include_router(automation.router)
 app.include_router(templates.router)
+app.include_router(unsubscribe.router)

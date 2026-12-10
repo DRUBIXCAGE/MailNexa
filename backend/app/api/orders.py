@@ -18,6 +18,7 @@ from app.models.order import Order
 from app.models.settings import Settings
 from app.models.smtp_account import SmtpAccount
 from app.models.templates import TemplateFont
+from app.modules.queue.concurrency import acquire_render_slot
 from app.modules.templates.html_engine import TemplateRenderError, resolve_business_profile
 from app.modules.templates.renderer import render_invoice_pdf_bytes_for_order, resolve_render_target
 from app.schemas.orders import (
@@ -647,17 +648,18 @@ def regenerate_invoice_preview(
     }
     try:
         target = resolve_render_target(db, o.invoice, use_active_template=use_active)
-        render_invoice_pdf_bytes_for_order(
-            o,
-            o.invoice,
-            version=target.version,
-            sender_name=sender_name,
-            sender_email=sender_email,
-            business_profile=resolve_business_profile(db, order=o, settings_row=settings),
-            output_format_override=target.output_format,
-            default_output_format=default_out,
-            custom_fonts=custom_fonts,
-        )
+        with acquire_render_slot():
+            render_invoice_pdf_bytes_for_order(
+                o,
+                o.invoice,
+                version=target.version,
+                sender_name=sender_name,
+                sender_email=sender_email,
+                business_profile=resolve_business_profile(db, order=o, settings_row=settings),
+                output_format_override=target.output_format,
+                default_output_format=default_out,
+                custom_fonts=custom_fonts,
+            )
     except TemplateRenderError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
 
@@ -696,17 +698,18 @@ def download_ephemeral_invoice_pdf_preview(
             use_active_template=use_active,
             output_format_override=output_format,
         )
-        pdf_bytes, _, _ = render_invoice_pdf_bytes_for_order(
-            o,
-            o.invoice,
-            version=target.version,
-            sender_name=sender_name,
-            sender_email=sender_email,
-            business_profile=resolve_business_profile(db, order=o, settings_row=settings),
-            output_format_override=target.output_format,
-            default_output_format=default_out,
-            custom_fonts=custom_fonts,
-        )
+        with acquire_render_slot():
+            pdf_bytes, _, _ = render_invoice_pdf_bytes_for_order(
+                o,
+                o.invoice,
+                version=target.version,
+                sender_name=sender_name,
+                sender_email=sender_email,
+                business_profile=resolve_business_profile(db, order=o, settings_row=settings),
+                output_format_override=target.output_format,
+                default_output_format=default_out,
+                custom_fonts=custom_fonts,
+            )
     except TemplateRenderError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
 

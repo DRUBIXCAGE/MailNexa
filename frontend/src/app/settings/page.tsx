@@ -24,6 +24,7 @@ export default function SettingsPage() {
 
   const [editingId, setEditingId] = useState<string | null>(null);
   const [accountName, setAccountName] = useState("");
+  const [clientKey, setClientKey] = useState("");
   const [provider, setProvider] = useState("custom_smtp");
   const [awsRegion, setAwsRegion] = useState("us-east-1");
   const [smtpHost, setSmtpHost] = useState("");
@@ -102,6 +103,7 @@ export default function SettingsPage() {
   const resetForm = useCallback((existingCount: number) => {
     setEditingId(null);
     setAccountName("");
+    setClientKey("");
     setProvider("custom_smtp");
     setAwsRegion("us-east-1");
     setSmtpHost("");
@@ -263,6 +265,7 @@ export default function SettingsPage() {
   const handleStartEdit = (acct: SmtpAccount) => {
     setEditingId(acct.id);
     setAccountName(acct.name);
+    setClientKey(acct.client_key || "");
     setProvider(acct.provider);
     setAwsRegion(acct.aws_region || "us-east-1");
     setSmtpHost(acct.smtp_host);
@@ -336,6 +339,7 @@ export default function SettingsPage() {
     try {
       const payload = {
         name: accountName.trim(),
+        client_key: clientKey.trim() || null,
         provider,
         aws_region: provider === "amazon_ses" ? awsRegion.trim() : null,
         smtp_host: smtpHost.trim(),
@@ -544,6 +548,7 @@ export default function SettingsPage() {
                       </h3>
                       <p className="truncate text-xs text-[var(--text-secondary)]">
                         {acct.provider_label} · Domain: <strong>{acct.sender_domain}</strong>
+                        {acct.client_key ? ` · Pool: ${acct.client_key}` : ""}
                       </p>
                     </div>
                     <StatusBadge status={acct.status} />
@@ -692,6 +697,23 @@ export default function SettingsPage() {
             {fieldErrors.account_name && (
               <p className="mt-1 text-xs text-[var(--danger)]">{fieldErrors.account_name}</p>
             )}
+          </div>
+
+          <div>
+            <label htmlFor="client-key" className="mb-1.5 block text-sm font-medium text-[var(--text-primary)]">
+              Client / Pool Key (optional)
+            </label>
+            <input
+              id="client-key"
+              type="text"
+              value={clientKey}
+              onChange={(e) => setClientKey(e.target.value)}
+              placeholder="store-alpha"
+              className="mn-input"
+            />
+            <p className="mt-1 text-xs text-[var(--text-secondary)]">
+              Groups multiple SMTP accounts on the same domain into one sending pool. Never crosses domains.
+            </p>
           </div>
 
           <div>
@@ -1289,7 +1311,10 @@ export default function SettingsPage() {
           Import SMTP accounts from CSV
         </h2>
         <p className="mt-1 text-xs text-[var(--text-secondary)]">
-          Required columns: <code>name, provider, host, port, tls, username, password, from_email, from_name, daily_limit, per_minute_limit</code>.
+          Required columns: <code>name, provider, host, port, tls, username, password, from_email</code>.
+          Optional pool &amp; rate columns: <code>from_name, max_limit (or daily_limit), per_minute_limit, client_key</code>.
+          Optional US business &amp; TFN columns (blank/default if omitted):{" "}
+          <code>tfn, business_name, business_email, business_address, business_ein, bank_name, bank_account, bank_routing, payment_url, payment_instructions</code>.
           All passwords are encrypted at rest during import.
         </p>
 

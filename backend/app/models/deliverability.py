@@ -120,3 +120,26 @@ class BlocklistCheck(Base):
     )  # NOT_LISTED | LISTED | ERROR | SKIPPED
     response_text: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False, index=True)
+
+
+class DeliverabilitySignal(Base):
+    """Stores ARF complaints and external FBL/reputation signals (Google Postmaster / Microsoft SNDS)."""
+
+    __tablename__ = "deliverability_signals"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    provider: Mapped[str] = mapped_column(
+        String(48), nullable=False, index=True
+    )  # arf | google_postmaster | microsoft_snds
+    signal_type: Mapped[str] = mapped_column(
+        String(48), nullable=False, default="complaint"
+    )  # complaint | spam_rate | reputation | trap_hits
+    domain_or_ip: Mapped[str] = mapped_column(String(255), nullable=False, default="", index=True)
+    recipient: Mapped[str | None] = mapped_column(String(320), nullable=True, index=True)
+    spam_rate: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    reputation: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    trap_hits: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="RECORDED")
+    detail: Mapped[str | None] = mapped_column(Text, nullable=True)
+    raw: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False, index=True)

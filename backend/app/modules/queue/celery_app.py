@@ -35,5 +35,9 @@ celery_app.conf.update(
             "task": "mailnexa.run_daily_reconciliation",
             "schedule": crontab(hour=0, minute=15),
         },
+        "refresh-domain-auth-cache": {
+            "task": "mailnexa.refresh_domain_auth_cache",
+            "schedule": 3600.0,
+        },
     },
 )

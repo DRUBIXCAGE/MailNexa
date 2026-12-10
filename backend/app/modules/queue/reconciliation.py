@@ -93,7 +93,7 @@ def generate_reconciliation_report(
             suppressed_count += 1
         elif state == "CANCELLED":
             cancelled_count += 1
-        elif state in ("FAILED", "REJECTED"):
+        elif state in ("FAILED", "REJECTED", "INVALID"):
             failed_count += 1
         elif state == "UNKNOWN":
             unknown_count += 1
