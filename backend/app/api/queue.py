@@ -89,12 +89,14 @@ def save_queue_settings(payload: QueueSettingsIn, db: Session = Depends(get_db))
         setattr(row, key, value)
     accounts_updated = None
     if apply_all:
-        res = db.execute(
-            update(SmtpAccount).values(
-                per_minute_limit=payload.default_per_minute_limit,
-                daily_limit=payload.default_daily_limit,
+        # A global control: every user's SMTP accounts, not only the superadmin's own.
+        with unscoped(db):
+            res = db.execute(
+                update(SmtpAccount).values(
+                    per_minute_limit=payload.default_per_minute_limit,
+                    daily_limit=payload.default_daily_limit,
+                )
             )
-        )
         accounts_updated = int(res.rowcount or 0)
     db.commit()
     _release_held_jobs(db)

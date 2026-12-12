@@ -163,6 +163,19 @@ def test_global_controls_are_superadmin_only(users):
     assert admin.put("/api/queue/settings", json=payload).status_code == 200
     assert admin.get("/api/automation/overview").status_code == 200
 
+    # "Apply limits to all accounts" is global: it reaches every user's SMTP accounts
+    srv, port, _cap = _start_smtp_server()
+    try:
+        acct = _create_account(alice, name="A", port=port, from_email="billing@shopa.io")
+        res = admin.put("/api/queue/settings", json={
+            **payload, "default_per_minute_limit": 7, "default_daily_limit": 77, "apply_limits_to_all_accounts": True,
+        })
+        assert res.status_code == 200 and res.json()["accounts_updated"] >= 1
+        mine = next(a for a in alice.get("/api/smtp-accounts").json() if a["id"] == acct["id"])
+        assert (mine["per_minute_limit"], mine["daily_limit"]) == (7, 77)
+    finally:
+        srv.shutdown()
+
 
 def test_user_with_data_cannot_be_deleted(users):
     alice, admin = users["alice"], users["admin"]

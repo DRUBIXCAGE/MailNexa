@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { useAuth } from "@/components/AuthProvider";
 import { notifyToast } from "@/components/ToastViewport";
 import { api } from "@/lib/api";
 import { browserTimeZone, formatDateTime } from "@/lib/format";
@@ -33,6 +34,8 @@ function Stat({ name, value }: { name: string; value: number }) {
 }
 
 export default function QueueSettingsPage() {
+  const { user } = useAuth();
+  const isAdmin = user?.role === "superadmin";
   const [status, setStatus] = useState<QueueStatus | null>(null);
   const [form, setForm] = useState<QueueSettingsInput | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -134,8 +137,9 @@ export default function QueueSettingsPage() {
       <div>
         <h1 className="text-2xl font-bold tracking-tight text-[var(--text-primary)]">Queue Settings</h1>
         <p className="mt-1 text-sm text-[var(--text-secondary)]">
-          Pause or resume sending, control speed and retries, and set sending hours. Changes apply immediately,
-          no server restart needed.
+          {isAdmin
+            ? "Pause or resume sending, control speed and retries, and set sending hours for everyone. Changes apply immediately, no server restart needed."
+            : "Your emails waiting to send, and the sending rules set by the admin."}
         </p>
       </div>
 
@@ -159,6 +163,7 @@ export default function QueueSettingsPage() {
               <p className={hint}>Paused since {formatDateTime(status.settings.paused_at)}</p>
             )}
           </div>
+          {isAdmin && (
           <div className="flex flex-col gap-2 sm:w-80">
             {!paused && (
               <input
@@ -188,6 +193,7 @@ export default function QueueSettingsPage() {
                 : "Pausing keeps every queued email stored. Use bulk resend meanwhile to change SMTP, format or subject."}
             </p>
           </div>
+          )}
         </div>
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
           <Stat name="Queued" value={status.queued} />
@@ -197,6 +203,14 @@ export default function QueueSettingsPage() {
         </div>
       </section>
 
+      {!isAdmin && (
+        <p className="rounded-lg border border-[var(--border-color)] bg-[var(--bg-subtle)] p-3 text-sm text-[var(--text-secondary)]">
+          These sending rules are set by the admin and apply to everyone. Your own SMTP accounts&apos; limits can be
+          changed under SMTP Settings.
+        </p>
+      )}
+
+      <fieldset disabled={!isAdmin} className="contents">
       {/* Speed */}
       <section className={card} aria-label="Send speed">
         <h2 className="text-base font-semibold text-[var(--text-primary)]">Send speed</h2>
@@ -248,7 +262,7 @@ export default function QueueSettingsPage() {
             className="mt-0.5 h-4 w-4 accent-[var(--accent)]"
           />
           <span>
-            Also apply these per-minute / per-day limits to <strong>all existing SMTP accounts</strong>
+            Also apply these per-minute / per-day limits to <strong>all existing SMTP accounts of every user</strong>
             <span className="block text-xs text-[var(--text-secondary)]">
               Otherwise they are used only for new accounts. Each account&apos;s own limit can still be edited in SMTP Settings.
             </span>
@@ -382,6 +396,10 @@ export default function QueueSettingsPage() {
         </p>
       </section>
 
+      {isAdmin && <CreditContactsSection form={form} set={set} />}
+      </fieldset>
+
+      {isAdmin && (
       <div className="flex justify-end">
         <button
           type="button"
@@ -392,6 +410,61 @@ export default function QueueSettingsPage() {
           {saving ? "Saving…" : "Save queue settings"}
         </button>
       </div>
+      )}
     </div>
+  );
+}
+
+function CreditContactsSection({
+  form,
+  set,
+}: {
+  form: QueueSettingsInput;
+  set: <K extends keyof QueueSettingsInput>(key: K, value: QueueSettingsInput[K]) => void;
+}) {
+  return (
+    <section className={card} aria-label="Buy credits contacts">
+      <h2 className="text-base font-semibold text-[var(--text-primary)]">Buy credits contacts</h2>
+      <p className={hint}>
+        Shown to users when their credits run low, as &quot;Buy credits&quot; buttons. There is no online payment: users
+        message you, pay, and you add credits on the Users page.
+      </p>
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+        <div>
+          <label htmlFor="q-tg" className={label}>Telegram username</label>
+          <input
+            id="q-tg"
+            maxLength={100}
+            placeholder="@yourname"
+            value={form.contact_telegram ?? ""}
+            onChange={(e) => set("contact_telegram", e.target.value)}
+            className="mn-input text-sm"
+          />
+        </div>
+        <div>
+          <label htmlFor="q-wa" className={label}>WhatsApp number (with country code)</label>
+          <input
+            id="q-wa"
+            maxLength={30}
+            inputMode="tel"
+            placeholder="+91 98765 43210"
+            value={form.contact_whatsapp ?? ""}
+            onChange={(e) => set("contact_whatsapp", e.target.value)}
+            className="mn-input text-sm"
+          />
+        </div>
+      </div>
+      <div>
+        <label htmlFor="q-cn" className={label}>Message to users (optional), e.g. prices</label>
+        <textarea
+          id="q-cn"
+          maxLength={1000}
+          rows={3}
+          value={form.credits_note ?? ""}
+          onChange={(e) => set("credits_note", e.target.value)}
+          className="mn-input w-full text-sm"
+        />
+      </div>
+    </section>
   );
 }

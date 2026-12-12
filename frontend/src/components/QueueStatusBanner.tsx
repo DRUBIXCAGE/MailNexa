@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
+import { useAuth } from "@/components/AuthProvider";
 import { notifyToast } from "@/components/ToastViewport";
 import { api } from "@/lib/api";
 import { formatDateTime } from "@/lib/format";
@@ -9,6 +10,8 @@ import type { QueueStatus } from "@/lib/types";
 
 /** Shows a warning bar whenever the queue is paused or outside sending hours. */
 export function QueueStatusBanner({ refreshKey = 0 }: { refreshKey?: number }) {
+  const { user } = useAuth();
+  const isAdmin = user?.role === "superadmin";
   const [status, setStatus] = useState<QueueStatus | null>(null);
   const [resuming, setResuming] = useState(false);
 
@@ -50,7 +53,7 @@ export function QueueStatusBanner({ refreshKey = 0 }: { refreshKey?: number }) {
         </p>
         <p className="text-xs opacity-90">
           {paused
-            ? `Nothing is sent until you resume.${status.settings.paused_reason ? ` Reason: ${status.settings.paused_reason}.` : ""} You can still edit and bulk-resend queued emails meanwhile.`
+            ? `${isAdmin ? "Nothing is sent until you resume." : "The admin paused sending for everyone; your emails go out when it resumes."}${status.settings.paused_reason ? ` Reason: ${status.settings.paused_reason}.` : ""} You can still edit and bulk-resend queued emails meanwhile.`
             : `Sending resumes automatically at ${formatDateTime(status.next_window_open)} (${status.settings.window_start}–${status.settings.window_end} ${status.settings.window_tz}).`}
         </p>
       </div>
@@ -61,7 +64,7 @@ export function QueueStatusBanner({ refreshKey = 0 }: { refreshKey?: number }) {
         >
           Queue settings
         </Link>
-        {paused && (
+        {paused && isAdmin && (
           <button
             type="button"
             disabled={resuming}

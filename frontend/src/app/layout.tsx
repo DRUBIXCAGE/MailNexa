@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { AccountBar } from "@/components/AccountBar";
 import { AuthProvider } from "@/components/AuthProvider";
 import { Navbar } from "@/components/Navbar";
 import { ToastViewport } from "@/components/ToastViewport";
@@ -27,6 +28,7 @@ export default function RootLayout({
       <body className="min-h-screen antialiased">
         <AuthProvider>
           <Navbar />
+          <AccountBar />
           <main className="mx-auto max-w-6xl px-4 py-6 sm:px-6 sm:py-8">{children}</main>
         </AuthProvider>
         <ToastViewport />

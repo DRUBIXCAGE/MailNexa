@@ -2,10 +2,11 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { useAuth } from "@/components/AuthProvider";
+import { LedgerTable } from "@/components/LedgerTable";
 import { notifyToast } from "@/components/ToastViewport";
 import { authApi } from "@/lib/api";
 import { formatDateTime } from "@/lib/format";
-import type { AuthUser } from "@/lib/types";
+import type { AuthUser, CreditLedgerEntry } from "@/lib/types";
 
 const card = "space-y-4 rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-5";
 const label = "mb-1 block text-xs font-medium text-[var(--text-secondary)]";
@@ -28,6 +29,7 @@ export default function UsersPage() {
   const [creating, setCreating] = useState(false);
   const [formKey, setFormKey] = useState(0);
   const [shownPassword, setShownPassword] = useState<{ email: string; password: string } | null>(null);
+  const [creditUser, setCreditUser] = useState<AuthUser | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -94,7 +96,8 @@ export default function UsersPage() {
       <div>
         <h1 className="text-2xl font-bold text-[var(--text-primary)]">Users</h1>
         <p className="mt-1 text-sm text-[var(--text-secondary)]">
-          People who can sign in to MailNexa. Users can do everything except manage users. You are the only superadmin.
+          People who can sign in to MailNexa. Each user has their own orders, customers, SMTP accounts, templates and
+          billing profiles, and sends with prepaid credits (1 per email sent). You are the only superadmin.
         </p>
       </div>
 
@@ -154,6 +157,15 @@ export default function UsersPage() {
         </button>
       </form>
 
+      {creditUser && (
+        <CreditsPanel
+          key={creditUser.id}
+          user={users.find((x) => x.id === creditUser.id) ?? creditUser}
+          onClose={() => setCreditUser(null)}
+          onChanged={load}
+        />
+      )}
+
       <section className={card} aria-label="All users">
         <div className="overflow-x-auto">
           <table className="w-full text-left text-sm">
@@ -162,6 +174,7 @@ export default function UsersPage() {
                 <th className="py-2 pr-3">User</th>
                 <th className="py-2 pr-3">Role</th>
                 <th className="py-2 pr-3">Status</th>
+                <th className="py-2 pr-3 text-right">Credits</th>
                 <th className="py-2 pr-3">Last login</th>
                 <th className="py-2">Actions</th>
               </tr>
@@ -188,12 +201,18 @@ export default function UsersPage() {
                         <span className="text-[var(--success)]">Active</span>
                       )}
                     </td>
+                    <td className="py-2 pr-3 text-right font-medium">
+                      {isAdmin ? "Unlimited" : u.credit_balance.toLocaleString()}
+                    </td>
                     <td className="py-2 pr-3 text-xs">{u.last_login_at ? formatDateTime(u.last_login_at) : "Never"}</td>
                     <td className="py-2">
                       {isAdmin ? (
                         <span className="text-xs text-[var(--text-secondary)]">Change in My account</span>
                       ) : (
                         <div className="flex flex-wrap gap-2">
+                          <button type="button" className={smallBtn} onClick={() => setCreditUser(u)}>
+                            Credits
+                          </button>
                           <button type="button" className={smallBtn} disabled={busyId === u.id}
                             onClick={() => void run(u, () => authApi.updateUser(u.id, { is_active: !u.is_active }),
                               u.is_active ? `${u.email} disabled and signed out.` : `${u.email} enabled.`)}>
@@ -204,7 +223,7 @@ export default function UsersPage() {
                           </button>
                           <button type="button" className={`${smallBtn} text-[var(--danger)]`} disabled={busyId === u.id}
                             onClick={() => {
-                              if (window.confirm(`Delete ${u.email}? They will no longer be able to sign in.`)) {
+                              if (window.confirm(`Delete ${u.email}? Only possible while they have no data; otherwise disable them.`)) {
                                 void run(u, () => authApi.deleteUser(u.id), `${u.email} deleted.`);
                               }
                             }}>
@@ -221,5 +240,86 @@ export default function UsersPage() {
         </div>
       </section>
     </div>
+  );
+}
+
+function CreditsPanel({ user, onClose, onChanged }: { user: AuthUser; onClose: () => void; onChanged: () => Promise<void> }) {
+  const [amount, setAmount] = useState("");
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [ledger, setLedger] = useState<CreditLedgerEntry[] | null>(null);
+
+  const loadLedger = useCallback(() => {
+    authApi.userLedger(user.id, 200).then(setLedger).catch(() => setLedger([]));
+  }, [user.id]);
+
+  useEffect(() => {
+    loadLedger();
+  }, [loadLedger]);
+
+  const apply = async (sign: 1 | -1) => {
+    const n = Number(amount);
+    if (!Number.isInteger(n) || n <= 0) {
+      setError("Enter a whole number of credits above 0.");
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      const updated = await authApi.adjustCredits(user.id, sign * n, note);
+      notifyToast("success", `${sign > 0 ? "Added" : "Removed"} ${n} credits. ${updated.email} now has ${updated.credit_balance}.`);
+      setAmount("");
+      setNote("");
+      loadLedger();
+      await onChanged();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not change credits.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section className={card} aria-label={`Credits for ${user.email}`}>
+      <div className="flex items-start justify-between gap-3">
+        <div>
+          <h2 className="text-base font-semibold text-[var(--text-primary)]">Credits for {user.name || user.email}</h2>
+          <p className="text-sm text-[var(--text-secondary)]">
+            Balance: <b className="text-[var(--text-primary)]">{user.credit_balance.toLocaleString()}</b>. Adding credits
+            also releases emails that were waiting for credits.
+          </p>
+        </div>
+        <button type="button" className={smallBtn} onClick={onClose}>Close</button>
+      </div>
+      {error && (
+        <div role="alert" className="rounded-lg border border-[var(--danger)] bg-[var(--danger-bg)] p-3 text-sm text-[var(--danger)]">
+          {error}
+        </div>
+      )}
+      <div className="grid gap-4 sm:grid-cols-[10rem_1fr_auto] sm:items-end">
+        <div>
+          <label htmlFor="c-amount" className={label}>Credits</label>
+          <input id="c-amount" type="number" min={1} step={1} inputMode="numeric" value={amount}
+            onChange={(e) => setAmount(e.target.value)} className="mn-input w-full" />
+        </div>
+        <div>
+          <label htmlFor="c-note" className={label}>Note (e.g. payment reference)</label>
+          <input id="c-note" maxLength={500} value={note} onChange={(e) => setNote(e.target.value)} className="mn-input w-full" />
+        </div>
+        <div className="flex gap-2">
+          <button type="button" disabled={busy} onClick={() => void apply(1)}
+            className="min-h-[40px] rounded-lg bg-[var(--accent)] px-4 py-2 text-sm font-semibold text-[var(--accent-text)] hover:bg-[var(--accent-hover)] disabled:opacity-50">
+            Add
+          </button>
+          <button type="button" disabled={busy} onClick={() => void apply(-1)}
+            className="min-h-[40px] rounded-lg border border-[var(--border-color)] px-4 py-2 text-sm font-semibold text-[var(--danger)] hover:bg-[var(--bg-subtle)] disabled:opacity-50">
+            Remove
+          </button>
+        </div>
+      </div>
+      <h3 className="pt-2 text-sm font-semibold text-[var(--text-primary)]">History</h3>
+      {ledger === null ? <p className="text-sm text-[var(--text-secondary)]">Loading…</p> : <LedgerTable entries={ledger} />}
+    </section>
   );
 }

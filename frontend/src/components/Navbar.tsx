@@ -122,6 +122,7 @@ export function Navbar() {
             {[
               ...NAV_ITEMS,
               ...(user?.role === "superadmin" ? [{ href: "/users", label: "Users" }] : []),
+              ...(user && user.role !== "superadmin" ? [{ href: "/credits", label: "Credits" }] : []),
               ...(user ? [{ href: "/account", label: "My account" }] : []),
             ].map((item) => {
               const active =

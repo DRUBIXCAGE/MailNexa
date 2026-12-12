@@ -1,6 +1,8 @@
 import { browserTimeZone } from "./format";
 import type {
   AuthUser,
+  CreditLedgerEntry,
+  CreditStatus,
   UserCreateInput,
   BulkResendRequest,
   BulkResendResult,
@@ -95,11 +97,39 @@ async function parseFailedResponse(res: Response): Promise<string> {
   return `Request failed (${res.status})`;
 }
 
+/** Superadmin only: the user whose data the app shows ("view as"). Kept per browser tab. */
+export const VIEW_AS_KEY = "mailnexa.viewAs";
+export const VIEW_AS_HEADER = "X-MailNexa-View-As";
+const VIEW_AS_GONE = "The user you are viewing no longer exists.";
+
+export function getViewAs(): { id: string; label: string } | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.sessionStorage.getItem(VIEW_AS_KEY);
+    return raw ? (JSON.parse(raw) as { id: string; label: string }) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function setViewAs(target: { id: string; label: string } | null): void {
+  if (target) window.sessionStorage.setItem(VIEW_AS_KEY, JSON.stringify(target));
+  else window.sessionStorage.removeItem(VIEW_AS_KEY);
+}
+
+function withViewAs(path: string, init?: RequestInit): RequestInit | undefined {
+  const target = getViewAs();
+  if (!target || path.startsWith("/api/auth/") || path.startsWith("/api/users")) return init;
+  const headers = new Headers(init?.headers);
+  headers.set(VIEW_AS_HEADER, target.id);
+  return { ...init, headers };
+}
+
 async function rawFetch(path: string, init?: RequestInit): Promise<Response> {
   let res: Response;
   try {
     res = await fetch(path, {
-      ...init,
+      ...withViewAs(path, init),
       cache: "no-store",
     });
   } catch {
@@ -107,6 +137,10 @@ async function rawFetch(path: string, init?: RequestInit): Promise<Response> {
   }
   if (!res.ok) {
     const message = await parseFailedResponse(res);
+    if (res.status === 400 && message === VIEW_AS_GONE && typeof window !== "undefined") {
+      setViewAs(null);
+      window.location.reload();
+    }
     handleAuthFailure(path, res.status, message);
     throw new Error(message);
   }
@@ -202,6 +236,18 @@ export const authApi = {
   },
   deleteUser(id: string): Promise<void> {
     return request<void>(`/api/users/${id}`, { method: "DELETE" });
+  },
+  adjustCredits(id: string, delta: number, note: string): Promise<AuthUser> {
+    return request<AuthUser>(`/api/users/${id}/credits`, jsonInit("POST", { delta, note }));
+  },
+  userLedger(id: string, limit = 200): Promise<CreditLedgerEntry[]> {
+    return request<CreditLedgerEntry[]>(`/api/users/${id}/credits/ledger?limit=${limit}`);
+  },
+  myCredits(): Promise<CreditStatus> {
+    return request<CreditStatus>("/api/credits/me");
+  },
+  myLedger(limit = 100): Promise<CreditLedgerEntry[]> {
+    return request<CreditLedgerEntry[]>(`/api/credits/ledger?limit=${limit}`);
   },
 };
 

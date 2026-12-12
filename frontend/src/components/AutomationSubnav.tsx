@@ -2,19 +2,22 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { useAuth } from "@/components/AuthProvider";
 
 const SUB_LINKS = [
-  { href: "/automation", label: "Queue & Dead-Letter" },
-  { href: "/suppressions", label: "Suppressions" },
-  { href: "/reconciliation", label: "Reconciliation" },
-  { href: "/templates", label: "Template Editor" },
+  { href: "/automation", label: "Queue & Dead-Letter", adminOnly: true },
+  { href: "/suppressions", label: "Suppressions", adminOnly: true },
+  { href: "/reconciliation", label: "Reconciliation", adminOnly: true },
+  { href: "/templates", label: "Template Editor", adminOnly: false },
 ] as const;
 
 export function AutomationSubnav() {
   const pathname = usePathname();
+  const { user } = useAuth();
+  const links = SUB_LINKS.filter((item) => !item.adminOnly || user?.role === "superadmin");
   return (
     <nav aria-label="Operations and templates" className="flex flex-wrap gap-2 border-b border-[var(--border-color)] pb-3">
-      {SUB_LINKS.map((item) => {
+      {links.map((item) => {
         const active = pathname.startsWith(item.href);
         return (
           <Link

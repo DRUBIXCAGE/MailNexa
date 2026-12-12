@@ -1,6 +1,6 @@
 # MailNexa (Stage 1 + Stage 2)
 
-Single-user, local invoice generation, SMTP sending, and deliverability-testing tool.
+Multi-user invoice generation, SMTP sending, and deliverability-testing tool: one superadmin, users with their own data and prepaid sending credits.
 
 MailNexa lets you configure your own SMTP server (credentials encrypted at rest), import an order CSV with interactive column mapping and validation, generate sequential order IDs and invoice metadata, preview invoices on screen, send multipart emails with ephemeral PDF attachments through your SMTP server, and inspect genuine SMTP responses (`ACCEPTED` / `REJECTED` / `FAILED` / `BOUNCED`) plus Stage 2 deliverability signals (SPF/DKIM/DMARC + alignment, DNSBL blocklists, Gmail/Outlook/Yahoo seed inbox placement, IMAP bounce capture, and an explainable risk estimate).
 
@@ -118,6 +118,21 @@ Every page and API endpoint needs a login, except the health check (`/api/health
   docker compose exec backend python -m app.cli unlock you@yourcompany.com
   docker compose exec backend python -m app.cli list-users
   ```
+
+### Separate data per user
+
+- Each user has their own customers, orders, invoices, SMTP accounts, templates, billing profiles, imports and email history. Nobody sees or sends with another user's data. Order and invoice numbers count separately per user.
+- Data that existed before users were added belongs to the superadmin.
+- Global controls are superadmin-only: pause/resume, queue speed/retries/sending hours, Automation, Suppressions, Reconciliation, and feedback hooks. Users see the queue rules read-only.
+- **View as user:** the superadmin can pick a user in the bar under the menu to see (and fix) that user's data. Changes made then are saved to that user.
+- A user who already has data can't be deleted. Disable them instead.
+
+### Prepaid sending credits
+
+- Each email accepted by the mail server uses **1 credit**. Failed emails are free. The superadmin is unlimited.
+- There is no online payment. Users message you on Telegram/WhatsApp and pay, then you add credits under **Users → Credits** (with a note such as a payment reference). Every change is in the user's history.
+- Set your contacts under **Queue → Buy credits contacts**. Users see "Buy credits" buttons when they have 20 or fewer credits left.
+- A send that needs more credits than the user has available is refused with a clear message. Emails already queued when credits run out wait, and go out automatically after a top-up.
 
 ## Environment Variables
 

@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { StatusBadge } from "@/components/StatusBadge";
 import { TruncatedText } from "@/components/TruncatedText";
+import { useAuth } from "@/components/AuthProvider";
 import { FblSignalsCard } from "@/components/FblSignalsCard";
 import { api } from "@/lib/api";
 import { formatDateTime } from "@/lib/format";
@@ -61,6 +62,8 @@ function explainAuthControl(name: "SPF" | "DKIM" | "DMARC", status: string, raw:
 }
 
 export default function DeliverabilityPage() {
+  const { user } = useAuth();
+  const isAdmin = user?.role === "superadmin";
   const [summary, setSummary] = useState<DeliverabilitySummary | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -992,7 +995,7 @@ export default function DeliverabilityPage() {
         </section>
       </div>
 
-      <FblSignalsCard />
+      {isAdmin && <FblSignalsCard />}
     </div>
   );
 }

@@ -942,6 +942,9 @@ export interface QueueSettings {
   window_end: string;
   window_tz: string;
   auto_fix_emails: boolean;
+  contact_telegram: string | null;
+  contact_whatsapp: string | null;
+  credits_note: string | null;
 }
 
 export type QueueSettingsInput = Omit<QueueSettings, "paused" | "paused_reason" | "paused_at"> & {
@@ -1010,6 +1013,28 @@ export interface AuthUser {
   last_login_at: string | null;
   created_at: string;
   locked_until: string | null;
+  credit_balance: number;
+}
+
+export type CreditKind = "topup" | "deduct" | "send";
+
+export interface CreditLedgerEntry {
+  id: string;
+  delta: number;
+  balance_after: number;
+  kind: CreditKind;
+  note: string | null;
+  created_at: string;
+}
+
+export interface CreditStatus {
+  unlimited: boolean;
+  balance: number;
+  reserved: number;
+  available: number;
+  contact_telegram: string | null;
+  contact_whatsapp: string | null;
+  credits_note: string | null;
 }
 
 export interface UserCreateInput {
