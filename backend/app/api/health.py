@@ -3,8 +3,9 @@ from __future__ import annotations
 import time
 
 import redis
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 
+from app.core.auth import require_user
 from app.core.config import get_app_settings
 from app.modules.queue.celery_app import celery_app
 from app.modules.templates.html_engine import check_renderer_health
@@ -85,7 +86,7 @@ def health_check(refresh: bool = False) -> dict:
     }
 
 
-@router.post("/api/health/renderer")
+@router.post("/api/health/renderer", dependencies=[Depends(require_user)])
 def recheck_renderer_health() -> dict:
     infra = check_infra_health(force=True)
     renderer = check_renderer_health(force=True)

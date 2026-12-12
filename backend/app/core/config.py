@@ -6,7 +6,7 @@ import tempfile
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import AliasChoices, Field
+from pydantic import field_validator, AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -61,6 +61,26 @@ class AppSettings(BaseSettings):
     email_block_role_addresses: bool = Field(default=True)
     cors_origins: str = Field(default="http://localhost:3000,http://127.0.0.1:3000")
     smtp_timeout_seconds: int = Field(default=20, ge=3, le=120)
+
+    # Login / users. The superadmin is created on startup from these when none exists yet.
+    superadmin_email: str = Field(default="")
+    superadmin_password: str = Field(default="")
+    superadmin_name: str = Field(default="Super Admin")
+    session_ttl_hours: int = Field(default=168, ge=1, le=24 * 90)
+    cookie_secure: bool | None = Field(default=None)  # None = secure when APP_BASE_URL is https
+    login_max_failures: int = Field(default=5, ge=1, le=100)
+    login_lock_minutes: int = Field(default=15, ge=1, le=1440)
+
+    @field_validator("cookie_secure", mode="before")
+    @classmethod
+    def _blank_cookie_secure(cls, v: object) -> object:
+        return None if isinstance(v, str) and not v.strip() else v
+
+    @property
+    def session_cookie_secure(self) -> bool:
+        if self.cookie_secure is not None:
+            return self.cookie_secure
+        return self.app_base_url.strip().lower().startswith("https://")
 
     @property
     def cors_origin_list(self) -> list[str]:

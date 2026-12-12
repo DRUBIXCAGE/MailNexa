@@ -1,5 +1,7 @@
 import { browserTimeZone } from "./format";
 import type {
+  AuthUser,
+  UserCreateInput,
   BulkResendRequest,
   BulkResendResult,
   QueueSettingsInput,
@@ -104,9 +106,24 @@ async function rawFetch(path: string, init?: RequestInit): Promise<Response> {
     throw new Error(BACKEND_UNREACHABLE_MSG);
   }
   if (!res.ok) {
-    throw new Error(await parseFailedResponse(res));
+    const message = await parseFailedResponse(res);
+    handleAuthFailure(path, res.status, message);
+    throw new Error(message);
   }
   return res;
+}
+
+export const PASSWORD_CHANGE_REQUIRED = "password_change_required";
+
+/** Send the browser to the login page (or the password page) when the session is missing. */
+function handleAuthFailure(path: string, status: number, message: string): void {
+  if (typeof window === "undefined" || path.startsWith("/api/auth/")) return;
+  const here = window.location.pathname + window.location.search;
+  if (status === 401 && window.location.pathname !== "/login") {
+    window.location.assign(`/login?next=${encodeURIComponent(here)}`);
+  } else if (status === 403 && message === PASSWORD_CHANGE_REQUIRED && window.location.pathname !== "/account") {
+    window.location.assign("/account?required=1");
+  }
 }
 
 export const PAGE_SIZE = 100;
@@ -148,6 +165,45 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   }
   return res.json() as Promise<T>;
 }
+
+const jsonInit = (method: string, body?: unknown): RequestInit => ({
+  method,
+  headers: { "Content-Type": "application/json" },
+  body: body === undefined ? undefined : JSON.stringify(body),
+});
+
+export const authApi = {
+  status(): Promise<{ setup_required: boolean }> {
+    return request("/api/auth/status");
+  },
+  login(email: string, password: string): Promise<AuthUser> {
+    return request<AuthUser>("/api/auth/login", jsonInit("POST", { email, password }));
+  },
+  logout(): Promise<void> {
+    return request<void>("/api/auth/logout", { method: "POST" });
+  },
+  me(): Promise<AuthUser> {
+    return request<AuthUser>("/api/auth/me");
+  },
+  changePassword(current_password: string, new_password: string): Promise<AuthUser> {
+    return request<AuthUser>("/api/auth/change-password", jsonInit("POST", { current_password, new_password }));
+  },
+  listUsers(): Promise<AuthUser[]> {
+    return request<AuthUser[]>("/api/users");
+  },
+  createUser(input: UserCreateInput): Promise<AuthUser> {
+    return request<AuthUser>("/api/users", jsonInit("POST", input));
+  },
+  updateUser(id: string, patch: { name?: string; is_active?: boolean }): Promise<AuthUser> {
+    return request<AuthUser>(`/api/users/${id}`, jsonInit("PATCH", patch));
+  },
+  resetPassword(id: string, new_password: string, must_change_password = true): Promise<AuthUser> {
+    return request<AuthUser>(`/api/users/${id}/reset-password`, jsonInit("POST", { new_password, must_change_password }));
+  },
+  deleteUser(id: string): Promise<void> {
+    return request<void>(`/api/users/${id}`, { method: "DELETE" });
+  },
+};
 
 export const api = {
   getQueueStatus(): Promise<QueueStatus> {

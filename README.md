@@ -100,6 +100,25 @@ MailNexa/
  
 ---
 
+## Login & Users
+
+Every page and API endpoint needs a login, except the health check (`/api/health`) and the unsubscribe links in sent emails (`/u/...`).
+
+- **One superadmin**, created on first start from `.env`:
+  ```
+  SUPERADMIN_EMAIL=you@yourcompany.com
+  SUPERADMIN_PASSWORD=a-strong-password-of-10+-chars
+  ```
+  It is never overwritten by later restarts; change its password under **My account**.
+- The superadmin adds people under **Users**: create, disable/enable, reset password, delete. New users choose their own password at first login.
+- Sessions are httpOnly cookies (`Secure` automatically when `APP_BASE_URL` is `https://`). 5 wrong passwords lock an account for 15 minutes.
+- Server commands if you get locked out:
+  ```
+  docker compose exec backend python -m app.cli reset-superadmin-password
+  docker compose exec backend python -m app.cli unlock you@yourcompany.com
+  docker compose exec backend python -m app.cli list-users
+  ```
+
 ## Environment Variables
 
 | Variable | Required | Default | Description |

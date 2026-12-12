@@ -1,11 +1,12 @@
 import type { Metadata } from "next";
+import { AuthProvider } from "@/components/AuthProvider";
 import { Navbar } from "@/components/Navbar";
 import { ToastViewport } from "@/components/ToastViewport";
 import "./globals.css";
 
 export const metadata: Metadata = {
   title: "MailNexa — Local Invoice Sender & Deliverability Tester",
-  description: "Single-user invoice generation and SMTP deliverability testing dashboard.",
+  description: "Invoice generation and SMTP sending dashboard.",
 };
 
 export default function RootLayout({
@@ -24,8 +25,10 @@ export default function RootLayout({
         />
       </head>
       <body className="min-h-screen antialiased">
-        <Navbar />
-        <main className="mx-auto max-w-6xl px-4 py-6 sm:px-6 sm:py-8">{children}</main>
+        <AuthProvider>
+          <Navbar />
+          <main className="mx-auto max-w-6xl px-4 py-6 sm:px-6 sm:py-8">{children}</main>
+        </AuthProvider>
         <ToastViewport />
       </body>
     </html>

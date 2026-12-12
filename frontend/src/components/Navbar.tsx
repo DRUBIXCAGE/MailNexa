@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useAuth } from "@/components/AuthProvider";
 
 const NAV_ITEMS = [
   { href: "/", label: "Dashboard" },
@@ -16,6 +17,7 @@ const NAV_ITEMS = [
 
 export function Navbar() {
   const pathname = usePathname();
+  const { user, logout } = useAuth();
   const headerRef = useRef<HTMLElement>(null);
   const innerRef = useRef<HTMLDivElement>(null);
   const menuRef = useRef<HTMLUListElement>(null);
@@ -70,6 +72,8 @@ export function Navbar() {
     }
   };
 
+  if (pathname === "/login") return null;
+
   return (
     <header ref={headerRef} className={`site-header ${isWide ? "is-wide" : ""}`}>
       <div
@@ -115,7 +119,11 @@ export function Navbar() {
           </button>
 
           <ul id="site-menu" ref={menuRef} className="site-menu">
-            {NAV_ITEMS.map((item) => {
+            {[
+              ...NAV_ITEMS,
+              ...(user?.role === "superadmin" ? [{ href: "/users", label: "Users" }] : []),
+              ...(user ? [{ href: "/account", label: "My account" }] : []),
+            ].map((item) => {
               const active =
                 item.href === "/" ? pathname === "/" : pathname.startsWith(item.href);
               return (
@@ -131,6 +139,18 @@ export function Navbar() {
                 </li>
               );
             })}
+            {user && (
+              <li>
+                <button
+                  type="button"
+                  onClick={() => void logout()}
+                  title={`Signed in as ${user.email}`}
+                  className="nav-link block w-full whitespace-nowrap rounded-md px-3 py-2 text-left text-sm font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
+                >
+                  Log out
+                </button>
+              </li>
+            )}
           </ul>
         </nav>
       </div>

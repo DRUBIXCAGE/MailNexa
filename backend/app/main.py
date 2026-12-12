@@ -3,10 +3,11 @@ from __future__ import annotations
 import logging
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api import (
+    auth,
     automation,
     billing_profiles,
     dashboard,
@@ -20,8 +21,12 @@ from app.api import (
     smtp_accounts,
     templates,
     unsubscribe,
+    users,
 )
+from app.core.auth import require_user
 from app.core.config import configure_app_logging, get_app_settings
+from app.core.database import SessionLocal
+from app.services.auth_service import ensure_superadmin_from_env
 from app.modules.templates.html_engine import check_renderer_health
 from app.services.invoice_pdf_service import sweep_stale_temp_invoices
 
@@ -39,6 +44,11 @@ async def lifespan(_app: FastAPI):
         max_age_seconds=app_settings.temp_file_max_age_seconds,
         wipe_all=True,
     )
+    try:
+        with SessionLocal() as db:
+            ensure_superadmin_from_env(db)
+    except Exception:  # never block startup on this; the login page explains what's missing
+        logger.exception("Superadmin bootstrap check failed")
     renderer_status = check_renderer_health(force=True)
     if renderer_status.get("available"):
         logger.info("Invoice renderer ready: %s", renderer_status.get("detail"))
@@ -62,16 +72,27 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+# Public: health check (Docker), unsubscribe links in sent emails, login.
 app.include_router(health.router)
-app.include_router(dashboard.router)
-app.include_router(settings.router)
-app.include_router(billing_profiles.router)
-app.include_router(smtp_accounts.router)
-app.include_router(imports.router)
-app.include_router(orders.router)
-app.include_router(emails.router)
-app.include_router(deliverability.router)
-app.include_router(automation.router)
-app.include_router(queue.router)
-app.include_router(templates.router)
 app.include_router(unsubscribe.router)
+app.include_router(auth.router)
+
+# Everything else needs a logged-in user.
+_logged_in = [Depends(require_user)]
+for _router in (
+    dashboard.router,
+    settings.router,
+    billing_profiles.router,
+    smtp_accounts.router,
+    imports.router,
+    orders.router,
+    emails.router,
+    deliverability.router,
+    automation.router,
+    queue.router,
+    templates.router,
+):
+    app.include_router(_router, dependencies=_logged_in)
+
+# Superadmin only (enforced on the router).
+app.include_router(users.router)

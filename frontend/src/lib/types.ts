@@ -997,3 +997,24 @@ export interface BulkResendResult {
   skipped: number;
   items: BulkResendItem[];
 }
+
+export type UserRole = "superadmin" | "user";
+
+export interface AuthUser {
+  id: string;
+  email: string;
+  name: string;
+  role: UserRole;
+  is_active: boolean;
+  must_change_password: boolean;
+  last_login_at: string | null;
+  created_at: string;
+  locked_until: string | null;
+}
+
+export interface UserCreateInput {
+  email: string;
+  name: string;
+  password: string;
+  must_change_password: boolean;
+}
