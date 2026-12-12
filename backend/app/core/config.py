@@ -31,6 +31,9 @@ class AppSettings(BaseSettings):
     strict_template_validation: bool = Field(default=False)
     temp_file_max_age_seconds: int = Field(default=3600, ge=60)
     worker_lease_seconds: int = Field(default=60, ge=15, le=600)
+    # Outbox rows stuck in 'dispatching', or 'dispatched' while the job is still QUEUED/RETRYING,
+    # for longer than this are re-queued automatically by the beat sweep (lost task recovery).
+    outbox_stale_seconds: int = Field(default=600, ge=60, le=86400)
     default_max_attempts: int = Field(default=4, ge=1, le=10)
     worker_concurrency: int = Field(default=8, ge=1, le=64)
     render_concurrency: int = Field(default=2, ge=1, le=16)

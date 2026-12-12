@@ -8,8 +8,9 @@ import { ManageTab, OrderManageDialog } from "@/components/OrderManageDialog";
 import { StatusBadge } from "@/components/StatusBadge";
 import { notifyToast } from "@/components/ToastViewport";
 import { TruncatedText } from "@/components/TruncatedText";
-import { api } from "@/lib/api";
-import { formatMoney } from "@/lib/format";
+import { Pagination } from "@/components/Pagination";
+import { api, PAGE_SIZE } from "@/lib/api";
+import { formatMoney, localToday } from "@/lib/format";
 import type { DashboardSummary, InvoiceOutputFormat, InvoicePreview, OrderListItem, SmtpAccount } from "@/lib/types";
 
 function isOrderPending(order: OrderListItem): boolean {
@@ -33,6 +34,8 @@ function validateInlineEmail(raw: string): string | null {
 
 export default function OrdersPage() {
   const [orders, setOrders] = useState<OrderListItem[]>([]);
+  const [total, setTotal] = useState(0);
+  const [page, setPage] = useState(0);
   const [smtpAccounts, setSmtpAccounts] = useState<SmtpAccount[]>([]);
   const [summary, setSummary] = useState<DashboardSummary | null>(null);
   const [loading, setLoading] = useState(true);
@@ -41,8 +44,9 @@ export default function OrdersPage() {
   // View filters
   const [statusFilter, setStatusFilter] = useState("");
   const [search, setSearch] = useState("");
-  const [dateFrom, setDateFrom] = useState("");
-  const [dateTo, setDateTo] = useState("");
+  // Default view: today's orders only (fast); "All dates" clears it.
+  const [dateFrom, setDateFrom] = useState(() => localToday());
+  const [dateTo, setDateTo] = useState(() => localToday());
   const [accountFilter, setAccountFilter] = useState("");
 
   // Bulk cancel modal
@@ -93,16 +97,17 @@ export default function OrdersPage() {
   const loadOrders = useCallback(async () => {
     try {
       const [ord, sum, accts] = await Promise.all([
-        api.listOrders(activeFilters),
+        api.listOrders({ ...activeFilters, limit: PAGE_SIZE, offset: page * PAGE_SIZE }),
         api.getDashboard(),
         api.listSmtpAccounts(),
       ]);
-      setOrders(ord);
+      setOrders(ord.items);
+      setTotal(ord.total);
       setSummary(sum);
       setSmtpAccounts(accts);
       setError(null);
 
-      const currentPending = new Set(ord.filter(isOrderPending).map((o) => o.id));
+      const currentPending = new Set(ord.items.filter(isOrderPending).map((o) => o.id));
       setSelectedIds((prev) => {
         const next = new Set<string>();
         for (const id of currentPending) {
@@ -119,6 +124,11 @@ export default function OrdersPage() {
       setLoading(false);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [statusFilter, search, dateFrom, dateTo, accountFilter, page]);
+
+  // Any filter change starts again from page 1.
+  useEffect(() => {
+    setPage(0);
   }, [statusFilter, search, dateFrom, dateTo, accountFilter]);
 
   useEffect(() => {
@@ -339,6 +349,17 @@ export default function OrdersPage() {
     setAccountFilter("");
   };
 
+  const today = localToday();
+  const isTodayView = dateFrom === today && dateTo === today;
+  const showToday = () => {
+    setDateFrom(today);
+    setDateTo(today);
+  };
+  const showAllDates = () => {
+    setDateFrom("");
+    setDateTo("");
+  };
+
   const exportUrl = api.buildOrdersExportUrl(activeFilters);
 
   return (
@@ -475,10 +496,29 @@ export default function OrdersPage() {
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--text-secondary)]">
-          <span>
-            Showing <strong className="text-[var(--text-primary)]">{orders.length}</strong> order
-            {orders.length === 1 ? "" : "s"}
-          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <span>
+              <strong className="text-[var(--text-primary)]">{total}</strong> order
+              {total === 1 ? "" : "s"}
+              {isTodayView ? " today" : ""}
+            </span>
+            <button
+              type="button"
+              onClick={showToday}
+              disabled={isTodayView}
+              className="min-h-[32px] rounded-md border border-[var(--border-color)] bg-[var(--bg-subtle)] px-2.5 py-1 font-medium text-[var(--text-primary)] hover:opacity-90 disabled:opacity-50"
+            >
+              Today
+            </button>
+            <button
+              type="button"
+              onClick={showAllDates}
+              disabled={!dateFrom && !dateTo}
+              className="min-h-[32px] rounded-md border border-[var(--border-color)] bg-[var(--bg-subtle)] px-2.5 py-1 font-medium text-[var(--text-primary)] hover:opacity-90 disabled:opacity-50"
+            >
+              All dates
+            </button>
+          </div>
           {hasFilters && (
             <button
               type="button"
@@ -812,6 +852,10 @@ export default function OrdersPage() {
             </tbody>
           </table>
         </div>
+      )}
+
+      {total > PAGE_SIZE && (
+        <Pagination page={page} pageSize={PAGE_SIZE} total={total} onPageChange={setPage} disabled={loading} />
       )}
 
       <InvoicePreviewDialog

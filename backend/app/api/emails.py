@@ -5,11 +5,12 @@ import io
 import uuid
 from datetime import date, datetime, time, timezone
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Response, status
-from sqlalchemy import or_, select
-from sqlalchemy.orm import Session, joinedload
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Response, status
+from sqlalchemy import func, or_, select
+from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.core.crypto import CryptoConfigurationError, SecretDecryptionError
+from app.api.listing import DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, day_end, day_start, resolve_tz, set_total_header
 from app.core.database import get_db
 from app.models.email_job import EmailJob
 from app.models.order import Order
@@ -77,13 +78,16 @@ def _query_filtered_history(
     date_to: date | None = None,
     smtp_account_id: uuid.UUID | None = None,
     provider: str | None = None,
-) -> list[EmailJob]:
+    tz: str | None = None,
+    limit: int | None = None,
+    offset: int = 0,
+    with_total: bool = False,
+) -> list[EmailJob] | tuple[list[EmailJob], int]:
+    zone = resolve_tz(tz)
     stmt = (
         select(EmailJob)
         .outerjoin(Order, EmailJob.order_id == Order.id)
         .outerjoin(SmtpAccount, EmailJob.smtp_account_id == SmtpAccount.id)
-        .options(joinedload(EmailJob.order), joinedload(EmailJob.invoice), joinedload(EmailJob.smtp_account))
-        .order_by(EmailJob.queued_at.desc())
     )
 
     if status_filter and status_filter.strip():
@@ -98,12 +102,10 @@ def _query_filtered_history(
         stmt = stmt.where(or_(EmailJob.recipient.ilike(pat), Order.order_number.ilike(pat)))
 
     if date_from is not None:
-        start_dt = datetime.combine(date_from, time.min, tzinfo=timezone.utc)
-        stmt = stmt.where(EmailJob.queued_at >= start_dt)
+        stmt = stmt.where(EmailJob.queued_at >= day_start(date_from, zone))
 
     if date_to is not None:
-        end_dt = datetime.combine(date_to, time.max, tzinfo=timezone.utc)
-        stmt = stmt.where(EmailJob.queued_at <= end_dt)
+        stmt = stmt.where(EmailJob.queued_at <= day_end(date_to, zone))
 
     if smtp_account_id is not None:
         stmt = stmt.where(EmailJob.smtp_account_id == smtp_account_id)
@@ -111,11 +113,28 @@ def _query_filtered_history(
     if provider and provider.strip():
         stmt = stmt.where(SmtpAccount.provider == provider.strip().lower())
 
-    return list(db.execute(stmt).unique().scalars())
+    total = 0
+    if with_total:
+        total = int(db.execute(select(func.count()).select_from(stmt.subquery())).scalar_one())
+
+    page = (
+        stmt.options(
+            selectinload(EmailJob.order),
+            selectinload(EmailJob.invoice),
+            selectinload(EmailJob.smtp_account),
+        )
+        .order_by(EmailJob.queued_at.desc(), EmailJob.id.desc())
+        .offset(offset)
+    )
+    if limit is not None:
+        page = page.limit(limit)
+    jobs = list(db.execute(page).scalars())
+    return (jobs, total) if with_total else jobs
 
 
 @router.get("/history", response_model=list[EmailJobOut])
 def get_email_history(
+    response: Response,
     status_filter: str | None = None,
     status: str | None = None,
     search: str | None = None,
@@ -123,9 +142,12 @@ def get_email_history(
     date_to: date | None = None,
     smtp_account_id: uuid.UUID | None = None,
     provider: str | None = None,
+    tz: str | None = None,
+    limit: int = Query(DEFAULT_PAGE_SIZE, ge=1, le=MAX_PAGE_SIZE),
+    offset: int = Query(0, ge=0),
     db: Session = Depends(get_db),
 ) -> list[EmailJobOut]:
-    jobs = _query_filtered_history(
+    jobs, total = _query_filtered_history(
         db,
         status_filter=status_filter or status,
         search=search,
@@ -133,7 +155,12 @@ def get_email_history(
         date_to=date_to,
         smtp_account_id=smtp_account_id,
         provider=provider,
+        tz=tz,
+        limit=limit,
+        offset=offset,
+        with_total=True,
     )
+    set_total_header(response, total)
     return [_to_job_out(job) for job in jobs]
 
 
@@ -146,6 +173,7 @@ def export_email_history_csv(
     date_to: date | None = None,
     smtp_account_id: uuid.UUID | None = None,
     provider: str | None = None,
+    tz: str | None = None,
     db: Session = Depends(get_db),
 ) -> Response:
     jobs = _query_filtered_history(
@@ -156,6 +184,7 @@ def export_email_history_csv(
         date_to=date_to,
         smtp_account_id=smtp_account_id,
         provider=provider,
+        tz=tz,
     )
     buf = io.StringIO()
     writer = csv.writer(buf)

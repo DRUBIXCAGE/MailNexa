@@ -1,3 +1,4 @@
+import { browserTimeZone } from "./format";
 import type {
   AccountAuditLog,
   AuthGateCheck,
@@ -102,6 +103,38 @@ async function rawFetch(path: string, init?: RequestInit): Promise<Response> {
     throw new Error(await parseFailedResponse(res));
   }
   return res;
+}
+
+export const PAGE_SIZE = 100;
+
+export interface Page<T> {
+  items: T[];
+  total: number;
+}
+
+export interface ListPaging {
+  limit?: number;
+  offset?: number;
+}
+
+async function requestPage<T>(path: string): Promise<Page<T>> {
+  const res = await rawFetch(path);
+  const items = (await res.json()) as T[];
+  const header = res.headers.get("X-Total-Count");
+  const total = header !== null && !Number.isNaN(Number(header)) ? Number(header) : items.length;
+  return { items, total };
+}
+
+function applyListParams(
+  params: URLSearchParams,
+  filters?: { date_from?: string; date_to?: string } & ListPaging
+): void {
+  if (filters?.date_from || filters?.date_to) {
+    const tz = browserTimeZone();
+    if (tz) params.set("tz", tz);
+  }
+  if (filters?.limit !== undefined) params.set("limit", String(filters.limit));
+  if (filters?.offset) params.set("offset", String(filters.offset));
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -257,21 +290,24 @@ export const api = {
     });
   },
 
-  listOrders(filters?: {
-    status?: string;
-    search?: string;
-    date_from?: string;
-    date_to?: string;
-    smtp_account_id?: string;
-  }): Promise<OrderListItem[]> {
+  listOrders(
+    filters?: {
+      status?: string;
+      search?: string;
+      date_from?: string;
+      date_to?: string;
+      smtp_account_id?: string;
+    } & ListPaging
+  ): Promise<Page<OrderListItem>> {
     const params = new URLSearchParams();
     if (filters?.status) params.set("status", filters.status);
     if (filters?.search) params.set("search", filters.search);
     if (filters?.date_from) params.set("date_from", filters.date_from);
     if (filters?.date_to) params.set("date_to", filters.date_to);
     if (filters?.smtp_account_id) params.set("smtp_account_id", filters.smtp_account_id);
+    applyListParams(params, filters);
     const qs = params.toString();
-    return request<OrderListItem[]>(`/api/orders${qs ? `?${qs}` : ""}`);
+    return requestPage<OrderListItem>(`/api/orders${qs ? `?${qs}` : ""}`);
   },
 
   buildOrdersExportUrl(filters?: {
@@ -287,6 +323,7 @@ export const api = {
     if (filters?.date_from) params.set("date_from", filters.date_from);
     if (filters?.date_to) params.set("date_to", filters.date_to);
     if (filters?.smtp_account_id) params.set("smtp_account_id", filters.smtp_account_id);
+    applyListParams(params, filters);
     const qs = params.toString();
     return `/api/orders/export.csv${qs ? `?${qs}` : ""}`;
   },
@@ -372,14 +409,16 @@ export const api = {
     });
   },
 
-  getEmailHistory(filters?: {
-    status?: string;
-    search?: string;
-    date_from?: string;
-    date_to?: string;
-    smtp_account_id?: string;
-    provider?: string;
-  }): Promise<EmailJob[]> {
+  getEmailHistory(
+    filters?: {
+      status?: string;
+      search?: string;
+      date_from?: string;
+      date_to?: string;
+      smtp_account_id?: string;
+      provider?: string;
+    } & ListPaging
+  ): Promise<Page<EmailJob>> {
     const params = new URLSearchParams();
     if (filters?.status) params.set("status", filters.status);
     if (filters?.search) params.set("search", filters.search);
@@ -387,8 +426,9 @@ export const api = {
     if (filters?.date_to) params.set("date_to", filters.date_to);
     if (filters?.smtp_account_id) params.set("smtp_account_id", filters.smtp_account_id);
     if (filters?.provider) params.set("provider", filters.provider);
+    applyListParams(params, filters);
     const qs = params.toString();
-    return request<EmailJob[]>(`/api/emails/history${qs ? `?${qs}` : ""}`);
+    return requestPage<EmailJob>(`/api/emails/history${qs ? `?${qs}` : ""}`);
   },
 
   buildEmailHistoryExportUrl(filters?: {
@@ -406,6 +446,7 @@ export const api = {
     if (filters?.date_to) params.set("date_to", filters.date_to);
     if (filters?.smtp_account_id) params.set("smtp_account_id", filters.smtp_account_id);
     if (filters?.provider) params.set("provider", filters.provider);
+    applyListParams(params, filters);
     const qs = params.toString();
     return `/api/emails/history/export.csv${qs ? `?${qs}` : ""}`;
   },

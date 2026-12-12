@@ -6,10 +6,11 @@ import uuid
 from datetime import date, datetime, time, timezone
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException, Response, status
-from sqlalchemy import and_, or_, select
-from sqlalchemy.orm import Session, joinedload
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from sqlalchemy import and_, func, or_, select
+from sqlalchemy.orm import Session, joinedload, selectinload
 
+from app.api.listing import DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, day_end, day_start, resolve_tz, set_total_header
 from app.core.config import get_app_settings
 from app.core.database import get_db
 from app.models.customer import Customer
@@ -66,20 +67,16 @@ def _query_filtered_orders(
     date_from: date | None = None,
     date_to: date | None = None,
     smtp_account_id: uuid.UUID | None = None,
-) -> list[Order]:
+    tz: str | None = None,
+    limit: int | None = None,
+    offset: int = 0,
+    with_total: bool = False,
+) -> list[Order] | tuple[list[Order], int]:
+    zone = resolve_tz(tz)
     stmt = (
         select(Order)
         .join(Customer, Order.customer_id == Customer.id)
         .join(Invoice, Invoice.order_id == Order.id)
-        .options(
-            joinedload(Order.customer),
-            joinedload(Order.invoice),
-            joinedload(Order.items),
-            joinedload(Order.smtp_account).joinedload(SmtpAccount.billing_profile),
-            joinedload(Order.billing_profile),
-            joinedload(Order.import_batch),
-        )
-        .order_by(Order.created_at.desc())
     )
 
     if status_filter and status_filter.strip():
@@ -106,7 +103,7 @@ def _query_filtered_orders(
         )
 
     if date_from is not None:
-        start_dt = datetime.combine(date_from, time.min, tzinfo=timezone.utc)
+        start_dt = day_start(date_from, zone)
         stmt = stmt.where(
             or_(
                 Order.order_date >= date_from,
@@ -115,7 +112,7 @@ def _query_filtered_orders(
         )
 
     if date_to is not None:
-        end_dt = datetime.combine(date_to, time.max, tzinfo=timezone.utc)
+        end_dt = day_end(date_to, zone)
         stmt = stmt.where(
             or_(
                 Order.order_date <= date_to,
@@ -126,31 +123,70 @@ def _query_filtered_orders(
     if smtp_account_id is not None:
         stmt = stmt.where(Order.smtp_account_id == smtp_account_id)
 
-    return list(db.execute(stmt).unique().scalars())
+    total = 0
+    if with_total:
+        total = int(db.execute(select(func.count()).select_from(stmt.subquery())).scalar_one())
+
+    page = (
+        stmt.options(
+            selectinload(Order.customer),
+            selectinload(Order.invoice),
+            selectinload(Order.items),
+            selectinload(Order.smtp_account).selectinload(SmtpAccount.billing_profile),
+            selectinload(Order.billing_profile),
+            selectinload(Order.import_batch),
+        )
+        .order_by(Order.created_at.desc(), Order.id.desc())
+        .offset(offset)
+    )
+    if limit is not None:
+        page = page.limit(limit)
+    orders = list(db.execute(page).scalars())
+    return (orders, total) if with_total else orders
 
 
 @router.get("", response_model=list[OrderListItemOut])
 def list_orders(
+    response: Response,
     status_filter: str | None = None,
     status: str | None = None,
     search: str | None = None,
     date_from: date | None = None,
     date_to: date | None = None,
     smtp_account_id: uuid.UUID | None = None,
+    tz: str | None = None,
+    limit: int = Query(DEFAULT_PAGE_SIZE, ge=1, le=MAX_PAGE_SIZE),
+    offset: int = Query(0, ge=0),
     db: Session = Depends(get_db),
 ) -> list[OrderListItemOut]:
-    orders = _query_filtered_orders(
+    orders, total = _query_filtered_orders(
         db,
         status_filter=status_filter or status,
         search=search,
         date_from=date_from,
         date_to=date_to,
         smtp_account_id=smtp_account_id,
+        tz=tz,
+        limit=limit,
+        offset=offset,
+        with_total=True,
     )
+    set_total_header(response, total)
+    # resolve_render_target only depends on these invoice fields; most orders share them,
+    # so resolve each combination once per request instead of ~5 queries per order.
+    target_cache: dict[tuple, object] = {}
     out: list[OrderListItemOut] = []
     for o in orders:
         if o.invoice is not None:
-            target = resolve_render_target(db, o.invoice)
+            cache_key = (
+                o.invoice.template_version_id,
+                o.invoice.output_format,
+                bool(o.invoice.use_active_template),
+            )
+            target = target_cache.get(cache_key)
+            if target is None:
+                target = resolve_render_target(db, o.invoice)
+                target_cache[cache_key] = target
             use_active = bool(o.invoice.use_active_template)
             rec_ver_id = o.invoice.template_version_id
             rec_label = target.recorded_template_label
@@ -225,6 +261,7 @@ def export_orders_csv(
     date_from: date | None = None,
     date_to: date | None = None,
     smtp_account_id: uuid.UUID | None = None,
+    tz: str | None = None,
     db: Session = Depends(get_db),
 ) -> Response:
     orders = _query_filtered_orders(
@@ -234,6 +271,7 @@ def export_orders_csv(
         date_from=date_from,
         date_to=date_to,
         smtp_account_id=smtp_account_id,
+        tz=tz,
     )
     buf = io.StringIO()
     writer = csv.writer(buf)

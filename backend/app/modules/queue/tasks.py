@@ -8,7 +8,7 @@ from app.core.database import SessionLocal
 from app.models.reliability import Outbox
 from app.modules.deliverability.auth_check import refresh_all_domain_auth_caches
 from app.modules.queue.celery_app import celery_app
-from app.modules.queue.outbox import dispatch_pending_outbox
+from app.modules.queue.outbox import dispatch_pending_outbox, recover_stale_outbox
 from app.modules.queue.reconciliation import generate_reconciliation_report
 from app.modules.queue.worker_service import execute_email_job, sweep_expired_leases
 from app.services.invoice_pdf_service import sweep_stale_temp_invoices
@@ -52,6 +52,7 @@ def sweep_outbox_and_leases_task() -> dict:
     app_settings = get_app_settings()
     with SessionLocal() as db:
         lease_res = sweep_expired_leases(db)
+        recovered = recover_stale_outbox(db, stale_after_seconds=app_settings.outbox_stale_seconds)
         dispatched = dispatch_pending_outbox(db, dispatch_outbox_record, limit=100)
     swept_files = sweep_stale_temp_invoices(
         app_settings.temp_invoice_path,
@@ -69,6 +70,7 @@ def sweep_outbox_and_leases_task() -> dict:
         "dispatched": dispatched,
         "swept_temp_entries": swept_files,
         **lease_res,
+        **recovered,
     }
 
 

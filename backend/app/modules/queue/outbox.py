@@ -4,7 +4,10 @@ import logging
 from datetime import datetime, timezone
 from typing import Callable
 
-from sqlalchemy import select
+import uuid
+from datetime import timedelta
+
+from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -130,10 +133,12 @@ def dispatch_pending_outbox(
     )
 
     # Mark rows in-progress without setting dispatched_at yet so DB locks release cleanly.
+    # available_at is stamped with the claim time so recover_stale_outbox can detect orphans.
     claimed_ids: list = []
     for row in rows:
         row.status = "dispatching"
         row.attempts = (row.attempts or 0) + 1
+        row.available_at = now_utc
         claimed_ids.append(row.id)
     db.commit()
 
@@ -163,21 +168,28 @@ def dispatch_pending_outbox(
             )
             failed_ids.append(row.id)
 
+    # Only finalize rows that are still ours ('dispatching'). A worker may already have run the
+    # job and handed the SAME row back as 'pending' (pool/rate-limit deferral); overwriting that
+    # with 'dispatched' would strand the job in QUEUED forever.
     if succeeded_ids:
-        done_utc = datetime.now(timezone.utc)
-        for row in db.execute(select(Outbox).where(Outbox.id.in_(succeeded_ids))).scalars():
-            row.status = "dispatched"
-            row.dispatched_at = done_utc
+        db.execute(
+            update(Outbox)
+            .where(Outbox.id.in_(succeeded_ids), Outbox.status == "dispatching")
+            .values(status="dispatched", dispatched_at=datetime.now(timezone.utc))
+            .execution_options(synchronize_session=False)
+        )
 
     if failed_ids:
-        retry_at = datetime.now(timezone.utc)
-        for row in db.execute(select(Outbox).where(Outbox.id.in_(failed_ids))).scalars():
-            row.status = "pending"
-            row.dispatched_at = None
-            row.available_at = retry_at
+        db.execute(
+            update(Outbox)
+            .where(Outbox.id.in_(failed_ids), Outbox.status == "dispatching")
+            .values(status="pending", dispatched_at=None, available_at=datetime.now(timezone.utc))
+            .execution_options(synchronize_session=False)
+        )
 
     if succeeded_ids or failed_ids:
         db.commit()
+        db.expire_all()
 
     logger.info(
         "outbox_sweep_result selected=%d dispatched=%d failed=%d",
@@ -186,3 +198,104 @@ def dispatch_pending_outbox(
         len(failed_ids),
     )
     return dispatched
+
+
+_RECOVERABLE_JOB_STATES = ("QUEUED", "RETRYING")
+
+
+def recover_stale_outbox(db: Session, *, stale_after_seconds: int = 600, limit: int = 500) -> dict:
+    """Self-heal the outbox so queued mail never stalls waiting for a manual "Process queued now".
+
+    1. Rows stuck in 'dispatching' (sweeper crashed between claim and finalize) -> 'pending'.
+    2. Jobs still QUEUED/RETRYING whose newest outbox row was 'dispatched' long ago, with no
+       pending work and no idempotency claim for that purpose (the Celery message was lost) ->
+       that row goes back to 'pending'. Re-using the same purpose keeps it double-send safe:
+       execute_email_job's (job_id, purpose) claim lets only one execution through.
+    """
+    from app.models.email_job import EmailJob
+    from app.models.reliability import JobIdempotency
+
+    now_utc = datetime.now(timezone.utc)
+    cutoff = now_utc - timedelta(seconds=stale_after_seconds)
+
+    dispatching_reset = 0
+    for row in db.execute(
+        select(Outbox)
+        .where(Outbox.status == "dispatching", Outbox.available_at < cutoff)
+        .limit(limit)
+    ).scalars():
+        row.status = "pending"
+        row.dispatched_at = None
+        row.available_at = now_utc
+        dispatching_reset += 1
+
+    lost_requeued = 0
+    jobs = list(
+        db.execute(
+            select(EmailJob.id, EmailJob.next_attempt_at)
+            .where(
+                EmailJob.state.in_(_RECOVERABLE_JOB_STATES),
+                EmailJob.queued_at < cutoff,
+            )
+            .order_by(EmailJob.queued_at.asc())
+            .limit(limit)
+        ).all()
+    )
+    if jobs:
+        job_ids = {str(jid): (jid, nxt) for jid, nxt in jobs}
+        rows_by_job: dict[str, list[Outbox]] = {}
+        for row in db.execute(
+            select(Outbox).where(
+                Outbox.event_type == "send_invoice",
+                Outbox.aggregate_id.in_(list(job_ids.keys())),
+            )
+        ).scalars():
+            rows_by_job.setdefault(row.aggregate_id, []).append(row)
+
+        for agg_id, (job_uuid, next_attempt_at) in job_ids.items():
+            nxt = _to_utc(next_attempt_at) if next_attempt_at is not None else None
+            if nxt is not None and nxt > cutoff:
+                continue  # legitimately scheduled for later
+            rows = rows_by_job.get(agg_id, [])
+            if any(r.status in ("pending", "dispatching") for r in rows):
+                continue  # work already scheduled (or just reset above)
+            if not rows:
+                purpose = f"auto_recover_{uuid.uuid4().hex[:8]}"
+                enqueue_outbox_event(
+                    db,
+                    aggregate="email_job",
+                    aggregate_id=agg_id,
+                    event_type="send_invoice",
+                    idempotency_key=purpose,
+                    payload={"job_id": agg_id, "purpose": purpose},
+                    available_at=now_utc,
+                )
+                lost_requeued += 1
+                continue
+            latest = max(rows, key=lambda r: _to_utc(r.created_at))
+            if latest.status != "dispatched" or latest.dispatched_at is None:
+                continue
+            if _to_utc(latest.dispatched_at) >= cutoff:
+                continue
+            purpose = str((latest.payload or {}).get("purpose") or latest.idempotency_key)
+            claimed = db.execute(
+                select(JobIdempotency.id).where(
+                    JobIdempotency.job_id == job_uuid,
+                    JobIdempotency.purpose == purpose,
+                )
+            ).first()
+            if claimed is not None:
+                continue  # that attempt really ran; a newer row owns the follow-up
+            latest.status = "pending"
+            latest.dispatched_at = None
+            latest.available_at = now_utc
+            lost_requeued += 1
+
+    if dispatching_reset or lost_requeued:
+        db.commit()
+        logger.warning(
+            "outbox_recovered dispatching_reset=%d lost_requeued=%d",
+            dispatching_reset,
+            lost_requeued,
+        )
+    return {"dispatching_reset": dispatching_reset, "lost_requeued": lost_requeued}

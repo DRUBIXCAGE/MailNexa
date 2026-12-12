@@ -7,7 +7,7 @@ import { AutomationSubnav } from "@/components/AutomationSubnav";
 import { StatusBadge } from "@/components/StatusBadge";
 import { notifyToast } from "@/components/ToastViewport";
 import { TruncatedText } from "@/components/TruncatedText";
-import { api } from "@/lib/api";
+import { api, PAGE_SIZE } from "@/lib/api";
 import { formatDateTime, formatMoney } from "@/lib/format";
 import type { DashboardSummary, EmailJob, InvoiceOutputFormat, OrderListItem } from "@/lib/types";
 
@@ -15,6 +15,7 @@ export default function DashboardPage() {
   const [summary, setSummary] = useState<DashboardSummary | null>(null);
   const [orders, setOrders] = useState<OrderListItem[]>([]);
   const [pendingOrders, setPendingOrders] = useState<OrderListItem[]>([]);
+  const [pendingTotal, setPendingTotal] = useState(0);
   const [jobs, setJobs] = useState<EmailJob[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -30,15 +31,18 @@ export default function DashboardPage() {
 
   const loadData = useCallback(async () => {
     try {
-      const [sum, ord, hist] = await Promise.all([
+      // Only fetch what the dashboard shows: 5 recent rows each, plus one page of pending recipients.
+      const [sum, ord, pending, hist] = await Promise.all([
         api.getDashboard(),
-        api.listOrders(),
-        api.getEmailHistory(),
+        api.listOrders({ limit: 5 }),
+        api.listOrders({ status: "PENDING", limit: PAGE_SIZE }),
+        api.getEmailHistory({ limit: 5 }),
       ]);
       setSummary(sum);
-      setOrders(ord.slice(0, 5));
-      setPendingOrders(ord.filter((o) => o.send_status.toUpperCase() === "PENDING" && o.order_status.toUpperCase() !== "CANCELLED"));
-      setJobs(hist.slice(0, 5));
+      setOrders(ord.items);
+      setPendingOrders(pending.items);
+      setPendingTotal(pending.total);
+      setJobs(hist.items);
       setError(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load dashboard.");
@@ -543,7 +547,7 @@ export default function DashboardPage() {
       <ConfirmSendDialog
         open={confirmOpen}
         summary={summary}
-        count={pendingOrders.length || (summary?.ready_to_send ?? 0)}
+        count={pendingTotal || (summary?.ready_to_send ?? 0)}
         recipients={pendingOrders}
         submitting={sendingBatch}
         error={sendBatchError}

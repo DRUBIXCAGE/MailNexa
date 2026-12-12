@@ -34,7 +34,7 @@ class Order(Base):
         Uuid(as_uuid=True), ForeignKey("billing_profiles.id", ondelete="SET NULL"), nullable=True, index=True
     )
     source_order_reference: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
-    order_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    order_date: Mapped[date | None] = mapped_column(Date, nullable=True, index=True)
     currency: Mapped[str] = mapped_column(String(10), nullable=False, default="USD")
 
     # Optional extended per-order invoice / compliance fields
@@ -60,7 +60,7 @@ class Order(Base):
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="CREATED")
     cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     cancel_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False, index=True)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
     )
