@@ -5,7 +5,9 @@ import { useCallback, useEffect, useState } from "react";
 import { StatusBadge } from "@/components/StatusBadge";
 import { notifyToast } from "@/components/ToastViewport";
 import { TruncatedText } from "@/components/TruncatedText";
+import { BulkResendDialog } from "@/components/BulkResendDialog";
 import { Pagination } from "@/components/Pagination";
+import { QueueStatusBanner } from "@/components/QueueStatusBanner";
 import { api, PAGE_SIZE } from "@/lib/api";
 import { formatDateTime, localToday } from "@/lib/format";
 import type { EmailJob, ProviderPreset, SmtpAccount, SystemHealthResponse } from "@/lib/types";
@@ -22,6 +24,9 @@ export default function EmailHistoryPage() {
   const [notice, setNotice] = useState<string | null>(null);
   const [resendingId, setResendingId] = useState<string | null>(null);
   const [flushingQueued, setFlushingQueued] = useState(false);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [bulkOpen, setBulkOpen] = useState(false);
+  const [queueRefresh, setQueueRefresh] = useState(0);
 
   // Active filters
   const [statusFilter, setStatusFilter] = useState("");
@@ -77,6 +82,30 @@ export default function EmailHistoryPage() {
   }, [loadHistory]);
 
   const hasActiveJobs = jobs.some((j) => j.state === "QUEUED" || j.state === "SENDING");
+
+  // Bulk resend selection: any order email on this page that isn't a test email or cancelled order.
+  const isResendable = (j: EmailJob) =>
+    !j.is_test_email && Boolean(j.order_id) && j.order_status?.toUpperCase() !== "CANCELLED";
+  const resendable = jobs.filter(isResendable);
+  const selectedOnPage = resendable.filter((j) => selected.has(j.id));
+  const allSelected = resendable.length > 0 && selectedOnPage.length === resendable.length;
+  const toggleOne = (id: string) =>
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  const toggleAll = () => setSelected(allSelected ? new Set() : new Set(resendable.map((j) => j.id)));
+
+  // Keep selection limited to rows still visible after a reload / page change.
+  useEffect(() => {
+    setSelected((prev) => {
+      const visible = new Set(jobs.map((j) => j.id));
+      const next = new Set([...prev].filter((id) => visible.has(id)));
+      return next.size === prev.size ? prev : next;
+    });
+  }, [jobs]);
 
   useEffect(() => {
     if (!hasActiveJobs) return;
@@ -168,6 +197,14 @@ export default function EmailHistoryPage() {
         </div>
 
         <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            disabled={selectedOnPage.length === 0}
+            onClick={() => setBulkOpen(true)}
+            className="min-h-[44px] rounded-lg bg-[var(--accent)] px-4 py-2 text-sm font-semibold text-[var(--accent-text)] hover:bg-[var(--accent-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            Bulk resend ({selectedOnPage.length})
+          </button>
           <a
             href={exportUrl}
             className="inline-flex min-h-[44px] items-center rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] px-4 py-2 text-sm font-medium text-[var(--text-primary)] no-underline hover:bg-[var(--bg-subtle)]"
@@ -327,6 +364,8 @@ export default function EmailHistoryPage() {
         </div>
       </section>
 
+      <QueueStatusBanner refreshKey={queueRefresh} />
+
       {error && (
         <div
           role="alert"
@@ -404,6 +443,16 @@ export default function EmailHistoryPage() {
             </caption>
             <thead>
               <tr className="text-xs font-semibold uppercase tracking-wide text-[var(--text-secondary)]">
+                <th className="w-[3%]">
+                  <input
+                    type="checkbox"
+                    aria-label="Select all resendable emails on this page"
+                    checked={allSelected}
+                    disabled={resendable.length === 0}
+                    onChange={toggleAll}
+                    className="h-4 w-4 accent-[var(--accent)]"
+                  />
+                </th>
                 <th className="w-[16%] min-w-[140px]">Recipient</th>
                 <th className="w-[13%] min-w-[125px] whitespace-nowrap">Order ID</th>
                 <th className="w-[14%] min-w-[125px]">SMTP Account</th>
@@ -421,6 +470,21 @@ export default function EmailHistoryPage() {
 
                 return (
                   <tr key={job.id}>
+                    <td data-label="Select">
+                      {isResendable(job) ? (
+                        <input
+                          type="checkbox"
+                          aria-label={`Select ${job.recipient}`}
+                          checked={selected.has(job.id)}
+                          onChange={() => toggleOne(job.id)}
+                          className="h-4 w-4 cursor-pointer accent-[var(--accent)]"
+                        />
+                      ) : (
+                        <span className="text-xs text-[var(--text-secondary)]" title="Test emails and cancelled orders can't be resent">
+                          —
+                        </span>
+                      )}
+                    </td>
                     <th scope="row" className="min-w-0 text-[var(--text-primary)]">
                       <TruncatedText text={job.recipient} />
                     </th>
@@ -507,6 +571,24 @@ export default function EmailHistoryPage() {
           </table>
         </div>
       )}
+
+      <BulkResendDialog
+        open={bulkOpen}
+        jobIds={selectedOnPage.map((j) => j.id)}
+        accounts={accounts}
+        onClose={() => setBulkOpen(false)}
+        onDone={(res) => {
+          setBulkOpen(false);
+          setSelected(new Set());
+          const msg = res.already_submitted
+            ? "This resend was already queued."
+            : `Queued ${res.will_send} email${res.will_send === 1 ? "" : "s"} for resend${res.skipped ? ` (${res.skipped} skipped)` : ""}.`;
+          setNotice(msg);
+          notifyToast("success", msg);
+          setQueueRefresh((n) => n + 1);
+          loadHistory();
+        }}
+      />
 
       {total > PAGE_SIZE && (
         <Pagination page={page} pageSize={PAGE_SIZE} total={total} onPageChange={setPage} disabled={loading} />

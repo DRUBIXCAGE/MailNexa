@@ -4,7 +4,7 @@ import uuid
 from datetime import date, datetime, timezone
 from decimal import Decimal
 
-from sqlalchemy import Date, DateTime, ForeignKey, Integer, Numeric, String, Text, Uuid
+from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Integer, Numeric, String, Text, Uuid
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base
@@ -35,6 +35,8 @@ class Order(Base):
     )
     source_order_reference: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
     order_date: Mapped[date | None] = mapped_column(Date, nullable=True, index=True)
+    # Set when bulk resend moved this order to an SMTP account on another domain (explicit user choice).
+    cross_domain_rerouted: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     currency: Mapped[str] = mapped_column(String(10), nullable=False, default="USD")
 
     # Optional extended per-order invoice / compliance fields

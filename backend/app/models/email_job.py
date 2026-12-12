@@ -21,6 +21,9 @@ class SendBatch(Base):
     total_jobs: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     invoice_output_override: Mapped[str | None] = mapped_column(String(24), nullable=True)
     use_active_template: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    # Bulk resend: per-batch subject override and explicit cross-domain SMTP re-route permission.
+    custom_subject: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    allow_cross_domain: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     smtp_account_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("smtp_accounts.id", ondelete="SET NULL"), nullable=True, index=True
     )

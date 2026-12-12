@@ -105,6 +105,14 @@ def dispatch_pending_outbox(
     """Claim due pending outbox events (UTC), dispatch them, and mark dispatched only when enqueue succeeds."""
     del respect_dispatch_after  # Enforced directly via UTC Outbox.available_at <= now()
     now_utc = datetime.now(timezone.utc)
+
+    # Paused queue or outside sending hours: hand nothing to workers; rows stay stored as pending.
+    from app.modules.queue.queue_settings import queue_hold
+
+    held, _resume_at, hold_reason = queue_hold(db, now_utc)
+    if held:
+        logger.info("outbox_dispatch_held reason=%s", hold_reason)
+        return 0
     dialect_name = db.bind.dialect.name if db.bind is not None else ""
     # In non-eager mode, never stamp dispatched_at during creation; wait for sweep_outbox_and_leases.
     stmt = (

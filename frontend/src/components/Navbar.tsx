@@ -9,6 +9,7 @@ const NAV_ITEMS = [
   { href: "/orders", label: "Orders" },
   { href: "/import", label: "Import" },
   { href: "/history", label: "Email History" },
+  { href: "/queue", label: "Queue" },
   { href: "/deliverability", label: "Deliverability" },
   { href: "/settings", label: "SMTP Settings" },
 ] as const;

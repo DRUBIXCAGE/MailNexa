@@ -8,10 +8,16 @@ import { ManageTab, OrderManageDialog } from "@/components/OrderManageDialog";
 import { StatusBadge } from "@/components/StatusBadge";
 import { notifyToast } from "@/components/ToastViewport";
 import { TruncatedText } from "@/components/TruncatedText";
+import { BulkResendDialog } from "@/components/BulkResendDialog";
 import { Pagination } from "@/components/Pagination";
+import { QueueStatusBanner } from "@/components/QueueStatusBanner";
 import { api, PAGE_SIZE } from "@/lib/api";
 import { formatMoney, localToday } from "@/lib/format";
 import type { DashboardSummary, InvoiceOutputFormat, InvoicePreview, OrderListItem, SmtpAccount } from "@/lib/types";
+
+function isOrderCancelled(order: OrderListItem): boolean {
+  return order.order_status.toUpperCase() === "CANCELLED" || order.send_status.toUpperCase() === "CANCELLED";
+}
 
 function isOrderPending(order: OrderListItem): boolean {
   return (
@@ -58,6 +64,8 @@ export default function OrdersPage() {
 
   // Selection of PENDING orders (default: all pending selected)
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [bulkResendOpen, setBulkResendOpen] = useState(false);
+  const [queueRefresh, setQueueRefresh] = useState(0);
   const seenPendingIdsRef = useRef<Set<string>>(new Set());
 
   // Inline contact editor state
@@ -108,12 +116,17 @@ export default function OrdersPage() {
       setError(null);
 
       const currentPending = new Set(ord.items.filter(isOrderPending).map((o) => o.id));
+      const visibleSelectable = new Set(ord.items.filter((o) => !isOrderCancelled(o)).map((o) => o.id));
       setSelectedIds((prev) => {
         const next = new Set<string>();
         for (const id of currentPending) {
           if (!seenPendingIdsRef.current.has(id) || prev.has(id)) {
             next.add(id);
           }
+        }
+        // Keep manual selections of non-pending orders (for bulk resend) that are still visible.
+        for (const id of prev) {
+          if (!currentPending.has(id) && visibleSelectable.has(id)) next.add(id);
         }
         seenPendingIdsRef.current = currentPending;
         return next;
@@ -149,6 +162,14 @@ export default function OrdersPage() {
   );
   const allPendingSelected =
     pendingOrders.length > 0 && selectedPendingOrders.length === pendingOrders.length;
+  // Bulk resend works on any non-cancelled order (sent, failed, queued, invalid, …).
+  const selectableOrders = useMemo(() => orders.filter((o) => !isOrderCancelled(o)), [orders]);
+  const selectedResendOrders = useMemo(
+    () => selectableOrders.filter((o) => selectedIds.has(o.id)),
+    [selectableOrders, selectedIds]
+  );
+  const allSelectableSelected =
+    selectableOrders.length > 0 && selectedResendOrders.length === selectableOrders.length;
 
   const toggleSelectOrder = (orderId: string) => {
     setSelectedIds((prev) => {
@@ -163,10 +184,10 @@ export default function OrdersPage() {
   };
 
   const toggleSelectAll = () => {
-    if (allPendingSelected) {
+    if (allSelectableSelected) {
       setSelectedIds(new Set());
     } else {
-      setSelectedIds(new Set(pendingOrders.map((o) => o.id)));
+      setSelectedIds(new Set(selectableOrders.map((o) => o.id)));
     }
   };
 
@@ -388,6 +409,14 @@ export default function OrdersPage() {
           </Link>
           <button
             type="button"
+            disabled={loading || selectedResendOrders.length === 0}
+            onClick={() => setBulkResendOpen(true)}
+            className="min-h-[44px] rounded-lg border border-[var(--accent)] bg-[var(--bg-surface)] px-4 py-2 text-sm font-semibold text-[var(--accent)] hover:bg-[var(--bg-subtle)] disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            Bulk resend ({selectedResendOrders.length})
+          </button>
+          <button
+            type="button"
             disabled={loading || selectedPendingOrders.length === 0}
             onClick={() => {
               setBulkCancelReason("");
@@ -531,6 +560,8 @@ export default function OrdersPage() {
         </div>
       </section>
 
+      <QueueStatusBanner refreshKey={queueRefresh} />
+
       {error && (
         <div
           role="alert"
@@ -599,9 +630,9 @@ export default function OrdersPage() {
                   <label className="inline-flex cursor-pointer items-center gap-1.5">
                     <input
                       type="checkbox"
-                      aria-label="Select all or none pending orders"
-                      checked={allPendingSelected}
-                      disabled={pendingOrders.length === 0}
+                      aria-label="Select all or none orders on this page"
+                      checked={allSelectableSelected}
+                      disabled={selectableOrders.length === 0}
                       onChange={toggleSelectAll}
                       className="h-4 w-4 accent-[var(--accent)]"
                     />
@@ -627,7 +658,7 @@ export default function OrdersPage() {
                 return (
                   <tr key={order.id}>
                     <td data-label="Select">
-                      {pending ? (
+                      {!cancelled ? (
                         <input
                           type="checkbox"
                           aria-label={`Select order ${order.order_number}`}
@@ -638,7 +669,7 @@ export default function OrdersPage() {
                       ) : (
                         <span
                           className="text-xs text-[var(--text-secondary)]"
-                          title="Only Pending orders can be selected for batch sending"
+                          title="Cancelled orders can't be selected"
                         >
                           —
                         </span>
@@ -853,6 +884,24 @@ export default function OrdersPage() {
           </table>
         </div>
       )}
+
+      <BulkResendDialog
+        open={bulkResendOpen}
+        orderIds={selectedResendOrders.map((o) => o.id)}
+        accounts={smtpAccounts}
+        onClose={() => setBulkResendOpen(false)}
+        onDone={(res) => {
+          setBulkResendOpen(false);
+          setSelectedIds(new Set());
+          const msg = res.already_submitted
+            ? "This resend was already queued."
+            : `Queued ${res.will_send} invoice${res.will_send === 1 ? "" : "s"} for resend${res.skipped ? ` (${res.skipped} skipped)` : ""}.`;
+          setNotice(msg);
+          notifyToast("success", msg);
+          setQueueRefresh((n) => n + 1);
+          loadOrders();
+        }}
+      />
 
       {total > PAGE_SIZE && (
         <Pagination page={page} pageSize={PAGE_SIZE} total={total} onPageChange={setPage} disabled={loading} />

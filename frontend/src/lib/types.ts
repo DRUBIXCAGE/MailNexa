@@ -918,3 +918,73 @@ export interface TemplatesPageData {
   available_fields: DynamicFieldDef[];
   email_settings: EmailBodySettings;
 }
+
+export interface QueueSettings {
+  paused: boolean;
+  paused_reason: string | null;
+  paused_at: string | null;
+  pace_ms: number;
+  default_per_minute_limit: number;
+  default_daily_limit: number;
+  max_attempts: number;
+  retry_base_seconds: number;
+  retry_max_seconds: number;
+  window_enabled: boolean;
+  window_start: string;
+  window_end: string;
+  window_tz: string;
+}
+
+export type QueueSettingsInput = Omit<QueueSettings, "paused" | "paused_reason" | "paused_at"> & {
+  apply_limits_to_all_accounts: boolean;
+};
+
+export interface QueueStatus {
+  settings: QueueSettings;
+  held: boolean;
+  hold_reason: string | null;
+  window_open: boolean;
+  next_window_open: string | null;
+  queued: number;
+  scheduled: number;
+  retrying: number;
+  sending: number;
+  accounts_updated: number | null;
+}
+
+export interface BulkResendRequest {
+  idempotency_key: string;
+  job_ids?: string[];
+  order_ids?: string[];
+  smtp_account_id?: string | null;
+  invoice_output?: InvoiceOutputFormat | null;
+  use_active_template?: boolean | null;
+  custom_subject?: string | null;
+  scheduled_at?: string | null;
+  recipient_overrides?: Record<string, string>;
+  remove_from_suppression?: boolean;
+  dry_run?: boolean;
+}
+
+export interface BulkResendItem {
+  order_id: string | null;
+  order_number: string | null;
+  recipient: string;
+  current_state: string;
+  action: "send" | "skip";
+  reason: string | null;
+  issues: string[];
+  supersedes: number;
+  new_recipient: string | null;
+  job_id: string | null;
+}
+
+export interface BulkResendResult {
+  dry_run: boolean;
+  already_submitted: boolean;
+  batch_id: string | null;
+  total_selected: number;
+  will_send: number;
+  skipped: number;
+  items: BulkResendItem[];
+}

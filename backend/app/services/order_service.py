@@ -849,6 +849,7 @@ def update_order_smtp_account(
         new_client_key, new_sending_domain = _derive_pool_identity(new_acct)
         order.client_key = new_client_key
         order.sending_domain = new_sending_domain or None
+        order.cross_domain_rerouted = False  # manual per-order edits keep the import-domain safety rule
         _record_audit(
             db,
             order_id=order.id,

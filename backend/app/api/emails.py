@@ -16,6 +16,9 @@ from app.models.email_job import EmailJob
 from app.models.order import Order
 from app.models.smtp_account import SmtpAccount
 from app.schemas.emails import (
+    BulkResendIn,
+    BulkResendItemOut,
+    BulkResendOut,
     DispatchQueuedOut,
     EmailJobOut,
     ResendHistoryIn,
@@ -23,6 +26,7 @@ from app.schemas.emails import (
     SendBatchOut,
     SendTestEmailIn,
 )
+from app.services.bulk_resend_service import bulk_resend
 from app.services.send_service import (
     SmtpNotConfiguredError,
     create_send_batch,
@@ -319,6 +323,58 @@ def send_invoice_batch(
         already_submitted=already_submitted,
         total_jobs=batch.total_jobs,
         jobs=[_to_job_out(j) for j in jobs],
+    )
+
+
+@router.post("/bulk-resend", response_model=BulkResendOut)
+def bulk_resend_emails(
+    payload: BulkResendIn,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+) -> BulkResendOut:
+    """Preview (dry_run) or queue a bulk resend for selected history rows and/or orders."""
+    try:
+        res = bulk_resend(
+            db,
+            idempotency_key=payload.idempotency_key,
+            job_ids=payload.job_ids,
+            order_ids=payload.order_ids,
+            smtp_account_id=payload.smtp_account_id,
+            invoice_output=payload.invoice_output,
+            use_active_template=payload.use_active_template,
+            custom_subject=payload.custom_subject,
+            scheduled_at=payload.scheduled_at,
+            recipient_overrides=payload.recipient_overrides,
+            remove_from_suppression=payload.remove_from_suppression,
+            dry_run=payload.dry_run,
+        )
+    except (SmtpNotConfiguredError, CryptoConfigurationError, SecretDecryptionError, ValueError) as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    if not res.dry_run and not res.already_submitted:
+        dispatch_batch_outbox_smart(db, background_tasks=background_tasks, limit=100)
+    items = [
+        BulkResendItemOut(
+            order_id=i.order_id,
+            order_number=i.order_number,
+            recipient=i.recipient,
+            current_state=i.current_state,
+            action=i.action,
+            reason=i.reason,
+            issues=i.issues,
+            supersedes=len(i.supersedes_job_ids),
+            new_recipient=i.new_recipient,
+            job_id=i.job_id,
+        )
+        for i in res.items
+    ]
+    return BulkResendOut(
+        dry_run=res.dry_run,
+        already_submitted=res.already_submitted,
+        batch_id=res.batch_id,
+        total_selected=len(items),
+        will_send=res.will_send,
+        skipped=len(items) - res.will_send,
+        items=items,
     )
 
 

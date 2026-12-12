@@ -113,3 +113,40 @@ class DashboardSummaryOut(BaseModel):
     redis_status: str = "up"
     redis_detail: str = ""
     smtp_sendouts: list[SmtpAccountSendoutOut] = Field(default_factory=list)
+
+
+class BulkResendIn(BaseModel):
+    idempotency_key: str = Field(..., min_length=8, max_length=128)
+    job_ids: list[uuid.UUID] | None = None
+    order_ids: list[uuid.UUID] | None = None
+    smtp_account_id: uuid.UUID | None = None  # None = keep each order's account
+    invoice_output: Literal["pdf_text", "pdf_image"] | None = None  # None = keep
+    use_active_template: bool | None = None  # None = keep each order's preference
+    custom_subject: str | None = Field(default=None, max_length=500)
+    scheduled_at: datetime | None = None  # None/past = send now
+    recipient_overrides: dict[uuid.UUID, str] | None = None  # order_id -> corrected email
+    remove_from_suppression: bool = False
+    dry_run: bool = False
+
+
+class BulkResendItemOut(BaseModel):
+    order_id: uuid.UUID | None = None
+    order_number: str | None = None
+    recipient: str
+    current_state: str
+    action: Literal["send", "skip"]
+    reason: str | None = None
+    issues: list[str] = []
+    supersedes: int = 0
+    new_recipient: str | None = None
+    job_id: uuid.UUID | None = None
+
+
+class BulkResendOut(BaseModel):
+    dry_run: bool
+    already_submitted: bool
+    batch_id: uuid.UUID | None = None
+    total_selected: int
+    will_send: int
+    skipped: int
+    items: list[BulkResendItemOut]

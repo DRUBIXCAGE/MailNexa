@@ -11,6 +11,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.config import get_app_settings
+from app.modules.queue.queue_settings import load_effective_queue_settings
 from app.core.crypto import CryptoConfigurationError, SecretDecryptionError, decrypt_secret, encrypt_secret
 from app.models.billing_profile import BillingProfile
 from app.models.email_job import EmailJob
@@ -156,8 +157,9 @@ def create_smtp_account(
     billing_profile_id: uuid.UUID | None = None,
 ) -> SmtpAccount:
     app_settings = get_app_settings()
-    eff_per_min = max(1, per_minute_limit if per_minute_limit is not None else app_settings.default_per_minute_limit)
-    eff_daily = max(1, daily_limit if daily_limit is not None else app_settings.default_daily_limit)
+    queue_eff = load_effective_queue_settings(db)
+    eff_per_min = max(1, per_minute_limit if per_minute_limit is not None else queue_eff.default_per_minute_limit)
+    eff_daily = max(1, daily_limit if daily_limit is not None else queue_eff.default_daily_limit)
     resolved_host = resolve_account_host(provider, smtp_host, aws_region)
     if not resolved_host:
         raise ValueError("SMTP host is required (or specify AWS region for Amazon SES).")
@@ -232,8 +234,9 @@ def update_smtp_account(
     billing_profile_id: uuid.UUID | None = None,
 ) -> SmtpAccount:
     app_settings = get_app_settings()
-    eff_per_min = max(1, per_minute_limit if per_minute_limit is not None else app_settings.default_per_minute_limit)
-    eff_daily = max(1, daily_limit if daily_limit is not None else app_settings.default_daily_limit)
+    queue_eff = load_effective_queue_settings(db)
+    eff_per_min = max(1, per_minute_limit if per_minute_limit is not None else queue_eff.default_per_minute_limit)
+    eff_daily = max(1, daily_limit if daily_limit is not None else queue_eff.default_daily_limit)
     resolved_host = resolve_account_host(provider, smtp_host, aws_region)
     if not resolved_host:
         raise ValueError("SMTP host is required (or specify AWS region for Amazon SES).")

@@ -27,6 +27,7 @@ from app.models.smtp_account import SmtpAccount
 from app.models.templates import TemplateFont
 from app.modules.deliverability.auth_check import evaluate_domain_auth_gate
 from app.modules.queue.outbox import dispatch_pending_outbox, enqueue_outbox_event
+from app.modules.queue.queue_settings import load_effective_queue_settings, queue_hold
 from app.modules.templates.html_engine import (
     TemplateRenderError,
     render_pdf_first_page_png,
@@ -177,7 +178,8 @@ def create_send_batch(
                 or (order_acct.sender_email.split("@", 1)[1].strip().lower() if "@" in order_acct.sender_email else "")
                 or (order.sending_domain or "").strip().lower()
             ) or None
-            if order.import_batch_id is not None:
+            # Orders re-routed through bulk resend were moved across domains on purpose.
+            if order.import_batch_id is not None and not order.cross_domain_rerouted:
                 imp_batch = db.execute(
                     select(ImportBatch).where(ImportBatch.id == order.import_batch_id)
                 ).scalar_one_or_none()
@@ -263,7 +265,7 @@ def create_send_batch(
             recipient=order.customer.email,
             envelope_token=f"mn-{uuid.uuid4().hex[:16]}",
             unsubscribe_token=_generate_unsubscribe_token(),
-            max_attempts=get_app_settings().default_max_attempts,
+            max_attempts=load_effective_queue_settings(db).max_attempts,
             state="QUEUED",
         )
         db.add(job)
@@ -424,6 +426,14 @@ def flush_stuck_queued_jobs(
 ) -> dict[str, Any]:
     """Re-dispatch due QUEUED jobs whose worker task was missed or stuck while worker/Redis was offline."""
     now = datetime.now(timezone.utc)
+    held, _resume_at, hold_reason = queue_hold(db, now)
+    if held:
+        return {
+            "queued_found": 0,
+            "dispatched": 0,
+            "mode": "held",
+            "detail": hold_reason or "Queue is on hold.",
+        }
     queued_jobs = list(
         db.execute(
             select(EmailJob)
@@ -734,7 +744,7 @@ def resend_from_history(
         recipient=orig.order.customer.email,
         envelope_token=f"mn-{uuid.uuid4().hex[:16]}",
         unsubscribe_token=_generate_unsubscribe_token(),
-        max_attempts=get_app_settings().default_max_attempts,
+        max_attempts=load_effective_queue_settings(db).max_attempts,
         state="QUEUED",
     )
     now_utc = datetime.now(timezone.utc)

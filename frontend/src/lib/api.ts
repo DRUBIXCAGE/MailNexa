@@ -1,5 +1,9 @@
 import { browserTimeZone } from "./format";
 import type {
+  BulkResendRequest,
+  BulkResendResult,
+  QueueSettingsInput,
+  QueueStatus,
   AccountAuditLog,
   AuthGateCheck,
   AutomationOverview,
@@ -146,6 +150,38 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
+  getQueueStatus(): Promise<QueueStatus> {
+    return request<QueueStatus>("/api/queue/status");
+  },
+
+  saveQueueSettings(input: QueueSettingsInput): Promise<QueueStatus> {
+    return request<QueueStatus>("/api/queue/settings", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    });
+  },
+
+  pauseQueue(reason?: string): Promise<QueueStatus> {
+    return request<QueueStatus>("/api/queue/pause", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ reason: reason || null }),
+    });
+  },
+
+  resumeQueue(): Promise<QueueStatus> {
+    return request<QueueStatus>("/api/queue/resume", { method: "POST" });
+  },
+
+  bulkResend(body: BulkResendRequest): Promise<BulkResendResult> {
+    return request<BulkResendResult>("/api/emails/bulk-resend", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  },
+
   getHealth(): Promise<SystemHealthResponse> {
     return request<SystemHealthResponse>("/api/health");
   },

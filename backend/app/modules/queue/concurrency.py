@@ -406,6 +406,7 @@ def select_account_from_pool(
     preferred_account_id: uuid.UUID | None = None,
     now_utc: datetime | None = None,
     redis_client: redis.Redis | None = None,
+    pace_ms: int | None = None,
 ) -> tuple[SmtpAccount | None, datetime | None, str | None]:
     """Select an eligible account from the job's same-domain/client pool checking CB -> pace -> bucket.
 
@@ -449,7 +450,7 @@ def select_account_from_pool(
         # 2. Per-account minimum inter-send pace
         paced, pace_until = try_acquire_account_pace(
             acct.id,
-            pace_ms=app_settings.smtp_pace_ms,
+            pace_ms=app_settings.smtp_pace_ms if pace_ms is None else pace_ms,
             now_utc=now,
             redis_client=redis_client,
         )

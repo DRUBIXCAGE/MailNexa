@@ -29,6 +29,7 @@ from app.modules.queue.concurrency import (
     select_account_from_pool,
 )
 from app.modules.queue.outbox import dispatch_pending_outbox, enqueue_outbox_event
+from app.modules.queue.queue_settings import compute_backoff, load_effective_queue_settings, queue_hold
 from app.modules.queue.rate_limiter import acquire_send_tokens
 from app.modules.queue.suppression import add_suppression, is_suppressed
 from app.modules.templates.html_engine import (
@@ -128,6 +129,51 @@ def _get_active_template_version(db: Session) -> TemplateVersion | None:
     )
 
 
+def _defer_job(
+    db: Session,
+    job: EmailJob,
+    purpose: str,
+    retry_dt: datetime,
+    reason: str | None,
+) -> None:
+    """Hand the job back untouched: release its idempotency claim and re-arm the SAME outbox row
+    (status pending, available_at=retry_dt) without consuming an attempt."""
+    db.execute(
+        delete(JobIdempotency).where(
+            JobIdempotency.job_id == job.id,
+            JobIdempotency.purpose == purpose,
+        )
+    )
+    outbox_row = db.execute(
+        select(Outbox).where(
+            Outbox.aggregate == "email_job",
+            Outbox.aggregate_id == str(job.id),
+            Outbox.idempotency_key == purpose,
+        )
+    ).scalar_one_or_none()
+    if outbox_row is not None:
+        outbox_row.status = "pending"
+        outbox_row.dispatched_at = None
+        outbox_row.available_at = retry_dt
+    else:
+        enqueue_outbox_event(
+            db,
+            aggregate="email_job",
+            aggregate_id=str(job.id),
+            event_type="send_invoice",
+            idempotency_key=purpose,
+            payload={"job_id": str(job.id), "purpose": purpose},
+            available_at=retry_dt,
+        )
+    job.state = "QUEUED"
+    job.next_attempt_at = retry_dt
+    job.error_detail = reason
+    job.lease_owner = None
+    job.lease_until = None
+    if job.invoice is not None:
+        job.invoice.send_status = "QUEUED"
+
+
 def execute_email_job(
     job_id: uuid.UUID,
     *,
@@ -168,6 +214,16 @@ def execute_email_job(
         _ = job.invoice
         _ = job.batch
 
+        # 1b. Queue paused / outside sending hours: put the job back untouched (no attempt used).
+        queue_eff = load_effective_queue_settings(db)
+        held, resume_at, hold_reason = queue_hold(db, eff=queue_eff)
+        if held:
+            retry_dt = resume_at or (datetime.now(timezone.utc) + timedelta(seconds=60))
+            _defer_job(db, job, purpose, retry_dt, hold_reason)
+            db.commit()
+            logger.info("queue_hold_deferred job_id=%s until=%s reason=%s", job.id, retry_dt.isoformat(), hold_reason)
+            return {"status": "held", "available_at": retry_dt.isoformat(), "reason": hold_reason}
+
         # 2. Automatic suppression check
         sup = is_suppressed(db, job.recipient)
         if sup is not None:
@@ -204,6 +260,7 @@ def execute_email_job(
         # 3. Client/domain sending pool + token-bucket + pacing + circuit breaker (A1-A6)
         preferred_acct_id = job.smtp_account_id or (job.order.smtp_account_id if job.order else None)
         assigned_account: SmtpAccount | None = None
+        preferred_acct: SmtpAccount | None = None
         pool_domain = (job.sending_domain or (job.order.sending_domain if job.order else "") or "").strip().lower()
         pool_client_key = (job.client_key or (job.order.client_key if job.order else "") or "").strip()
 
@@ -224,7 +281,10 @@ def execute_email_job(
                 return {"status": "failed", "error": job.error_detail}
 
             # Verify strict sender domain alignment with import batch's assigned account
-            if job.order and job.order.import_batch_id is not None:
+            cross_domain_ok = bool(job.batch is not None and job.batch.allow_cross_domain) or bool(
+                job.order is not None and job.order.cross_domain_rerouted
+            )
+            if job.order and job.order.import_batch_id is not None and not cross_domain_ok:
                 imp_batch = db.execute(
                     select(ImportBatch).where(ImportBatch.id == job.order.import_batch_id)
                 ).scalar_one_or_none()
@@ -274,46 +334,13 @@ def execute_email_job(
                 client_key=pool_client_key,
                 preferred_account_id=preferred_acct_id,
                 now_utc=datetime.now(timezone.utc),
+                pace_ms=queue_eff.pace_ms,
             )
             if selected_acct is None:
                 retry_dt = retry_at_utc or (datetime.now(timezone.utc) + timedelta(seconds=60))
-                # A3 work-conserving deferral: release this idempotency claim and revert outbox row
-                # with available_at = earliest pool window reset so sweep skips until ready and
-                # moves immediately to other clients' jobs without incrementing attempt_count.
-                db.execute(
-                    delete(JobIdempotency).where(
-                        JobIdempotency.job_id == job.id,
-                        JobIdempotency.purpose == purpose,
-                    )
-                )
-                outbox_row = db.execute(
-                    select(Outbox).where(
-                        Outbox.aggregate == "email_job",
-                        Outbox.aggregate_id == str(job.id),
-                        Outbox.idempotency_key == purpose,
-                    )
-                ).scalar_one_or_none()
-                if outbox_row is not None:
-                    outbox_row.status = "pending"
-                    outbox_row.dispatched_at = None
-                    outbox_row.available_at = retry_dt
-                else:
-                    enqueue_outbox_event(
-                        db,
-                        aggregate="email_job",
-                        aggregate_id=str(job.id),
-                        event_type="send_invoice",
-                        idempotency_key=purpose,
-                        payload={"job_id": str(job.id), "purpose": purpose},
-                        available_at=retry_dt,
-                    )
-                job.state = "QUEUED"
-                job.next_attempt_at = retry_dt
-                job.error_detail = defer_reason
-                job.lease_owner = None
-                job.lease_until = None
-                if job.invoice is not None:
-                    job.invoice.send_status = "QUEUED"
+                # A3 work-conserving deferral: same outbox row, available_at = earliest pool window reset,
+                # no attempt_count increment, so other clients' jobs keep flowing meanwhile.
+                _defer_job(db, job, purpose, retry_dt, defer_reason)
                 if (
                     preferred_acct is not None
                     and preferred_acct.status == "ACTIVE"
@@ -481,7 +508,11 @@ def execute_email_job(
                 pdf_path=pdf_path,
                 envelope_token=job.envelope_token,
                 unsubscribe_token=job.unsubscribe_token,
-                custom_subject=settings_row.custom_email_subject if settings_row else None,
+                custom_subject=(
+                    job.batch.custom_subject
+                    if job.batch is not None and job.batch.custom_subject
+                    else (settings_row.custom_email_subject if settings_row else None)
+                ),
                 custom_html=settings_row.custom_email_html if settings_row else None,
                 inline_image_png=inline_png,
                 business_profile=biz_profile,
@@ -620,7 +651,7 @@ def _handle_transient_failure(db: Session, job: EmailJob, error_text: str) -> di
     job.smtp_handoff_started_at = None
 
     if job.attempt_count < job.max_attempts:
-        delay = compute_backoff_seconds(job.attempt_count)
+        delay = compute_backoff(job.attempt_count, load_effective_queue_settings(db), random.uniform(1.0, 10.0))
         next_at = now + timedelta(seconds=delay)
         next_purpose = f"send_attempt_{job.attempt_count + 1}_{uuid.uuid4().hex[:6]}"
         job.state = "RETRYING"

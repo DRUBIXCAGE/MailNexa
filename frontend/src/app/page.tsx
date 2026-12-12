@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { ConfirmSendDialog } from "@/components/ConfirmSendDialog";
 import { AutomationSubnav } from "@/components/AutomationSubnav";
+import { QueueStatusBanner } from "@/components/QueueStatusBanner";
 import { StatusBadge } from "@/components/StatusBadge";
 import { notifyToast } from "@/components/ToastViewport";
 import { TruncatedText } from "@/components/TruncatedText";
@@ -189,6 +190,7 @@ export default function DashboardPage() {
       </div>
 
       <AutomationSubnav />
+      <QueueStatusBanner />
 
       {error && (
         <div

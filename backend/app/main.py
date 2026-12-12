@@ -14,6 +14,7 @@ from app.api import (
     emails,
     health,
     imports,
+    queue,
     orders,
     settings,
     smtp_accounts,
@@ -71,5 +72,6 @@ app.include_router(orders.router)
 app.include_router(emails.router)
 app.include_router(deliverability.router)
 app.include_router(automation.router)
+app.include_router(queue.router)
 app.include_router(templates.router)
 app.include_router(unsubscribe.router)

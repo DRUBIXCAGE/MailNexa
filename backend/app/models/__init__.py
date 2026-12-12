@@ -21,6 +21,7 @@ from app.models.reliability import (
     Suppression,
     SuppressionAuditLog,
 )
+from app.models.queue_settings import QueueSettings
 from app.models.sequence import Sequence
 from app.models.settings import Settings
 from app.models.smtp_account import AccountAuditLog, SmtpAccount, SmtpAccountImportBatch
@@ -50,6 +51,7 @@ __all__ = [
     "OrderAuditLog",
     "OrderItem",
     "Outbox",
+    "QueueSettings",
     "RateLimit",
     "ReconciliationReport",
     "SeedMailbox",
