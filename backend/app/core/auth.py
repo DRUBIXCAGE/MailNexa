@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import uuid
+
 from fastapi import Depends, HTTPException, Request, status
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
+from app.core.tenancy import set_owner_scope
 from app.models.user import User, UserSession
 from app.services.auth_service import SESSION_COOKIE, resolve_session
 
@@ -37,3 +40,32 @@ def require_superadmin(user: User = Depends(require_user)) -> User:
     if not user.is_superadmin:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only the superadmin can do this.")
     return user
+
+
+VIEW_AS_HEADER = "x-mailnexa-view-as"
+
+
+def owner_scope(
+    request: Request,
+    user: User = Depends(require_user),
+    db: Session = Depends(get_db),
+) -> User:
+    """Limit this request's database session to one owner's data.
+
+    Users always see their own data. The superadmin sees their own too, or a chosen user's
+    when the app sends the "view as" header (for support); new rows then belong to that user.
+    """
+    owner = user
+    if user.is_superadmin:
+        raw = (request.headers.get(VIEW_AS_HEADER) or "").strip()
+        if raw:
+            try:
+                target = db.get(User, uuid.UUID(raw))
+            except ValueError:
+                target = None
+            if target is None:
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="The user you are viewing no longer exists.")
+            owner = target
+    set_owner_scope(db, owner.id, is_superadmin=owner.is_superadmin)
+    request.state.owner = owner
+    return owner

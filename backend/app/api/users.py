@@ -5,11 +5,13 @@ from __future__ import annotations
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from app.core.auth import require_superadmin
 from app.core.database import get_db
+from app.core.tenancy import owned_models
+from app.models.settings import Settings
 from app.models.user import User
 from app.schemas.auth import ResetPasswordIn, UserCreateIn, UserOut, UserUpdateIn
 from app.services.auth_service import AuthError, create_user, revoke_user_sessions, set_password
@@ -89,6 +91,17 @@ def reset_password(user_id: uuid.UUID, payload: ResetPasswordIn, db: Session = D
 @router.delete("/{user_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_user(user_id: uuid.UUID, db: Session = Depends(get_db)) -> None:
     user = _get_editable(db, user_id)
+    owned = sum(
+        db.execute(select(func.count()).select_from(model).where(model.owner_id == user.id)).scalar_one()
+        for model in owned_models()
+        if model.__name__ != "Settings"
+    )
+    if owned:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="This user has orders, SMTP accounts or other data. Disable the user instead, so the data is kept.",
+        )
+    db.execute(delete(Settings).where(Settings.owner_id == user.id))
     revoke_user_sessions(db, user.id)
     db.delete(user)
     db.commit()

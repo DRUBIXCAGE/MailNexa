@@ -17,6 +17,9 @@ class SeedMailbox(Base):
     __tablename__ = "seed_mailboxes"
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    owner_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id"), nullable=True, index=True
+    )
     provider: Mapped[str] = mapped_column(
         String(32), nullable=False, index=True
     )  # GMAIL | OUTLOOK | YAHOO | OTHER
@@ -45,6 +48,9 @@ class BounceMailbox(Base):
     __tablename__ = "bounce_mailbox"
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    owner_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id"), nullable=True, index=True
+    )
     email_address: Mapped[str] = mapped_column(String(320), nullable=False, default="")
     imap_host: Mapped[str] = mapped_column(String(255), nullable=False, default="")
     imap_port: Mapped[int] = mapped_column(Integer, nullable=False, default=993)
@@ -89,6 +95,9 @@ class InboxTest(Base):
     __tablename__ = "inbox_tests"
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    owner_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id"), nullable=True, index=True
+    )
     run_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), nullable=False, index=True)
     seed_mailbox_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("seed_mailboxes.id", ondelete="SET NULL"), nullable=True

@@ -25,7 +25,7 @@ from app.models.queue_settings import QueueSettings
 from app.models.sequence import Sequence
 from app.models.settings import Settings
 from app.models.smtp_account import AccountAuditLog, SmtpAccount, SmtpAccountImportBatch
-from app.models.user import User, UserSession
+from app.models.user import CreditLedger, User, UserSession
 from app.models.templates import (
     InvoiceTemplate,
     TemplateFieldMapping,
@@ -67,6 +67,12 @@ __all__ = [
     "TemplateFieldMapping",
     "TemplateFont",
     "TemplateVersion",
+    "CreditLedger",
     "User",
     "UserSession",
 ]
+
+# Per-user row filtering on every session (see app/core/tenancy.py).
+from app.core.tenancy import install as _install_tenancy  # noqa: E402
+
+_install_tenancy()

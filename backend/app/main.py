@@ -23,7 +23,7 @@ from app.api import (
     unsubscribe,
     users,
 )
-from app.core.auth import require_user
+from app.core.auth import owner_scope, require_superadmin
 from app.core.config import configure_app_logging, get_app_settings
 from app.core.database import SessionLocal
 from app.services.auth_service import ensure_superadmin_from_env
@@ -77,8 +77,8 @@ app.include_router(health.router)
 app.include_router(unsubscribe.router)
 app.include_router(auth.router)
 
-# Everything else needs a logged-in user.
-_logged_in = [Depends(require_user)]
+# Everything else needs a logged-in user; each user only sees their own data.
+_own_data = [Depends(owner_scope)]
 for _router in (
     dashboard.router,
     settings.router,
@@ -88,11 +88,11 @@ for _router in (
     orders.router,
     emails.router,
     deliverability.router,
-    automation.router,
     queue.router,
     templates.router,
 ):
-    app.include_router(_router, dependencies=_logged_in)
+    app.include_router(_router, dependencies=_own_data)
 
-# Superadmin only (enforced on the router).
+# Superadmin only: system-wide tools (dead letters, suppressions, rate limits, reconciliation).
+app.include_router(automation.router, dependencies=[Depends(require_superadmin)])
 app.include_router(users.router)

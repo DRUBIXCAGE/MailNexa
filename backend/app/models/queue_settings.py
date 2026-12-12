@@ -44,6 +44,11 @@ class QueueSettings(Base):
     # Fix obvious recipient typos (".con" -> ".com", "gmial.com" -> "gmail.com") before sending
     auto_fix_emails: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
 
+    # Shown to users when they need more credits (no online payment; superadmin tops up by hand)
+    contact_telegram: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    contact_whatsapp: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    credits_note: Mapped[str | None] = mapped_column(Text, nullable=True)
+
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
     )

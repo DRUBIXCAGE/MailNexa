@@ -6,7 +6,9 @@ from fastapi import APIRouter, Depends
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import Session
 
+from app.core.auth import require_superadmin
 from app.core.database import get_db
+from app.core.tenancy import SUPERADMIN_KEY, unscoped
 from app.models.email_job import EmailJob
 from app.models.reliability import Outbox
 from app.models.smtp_account import SmtpAccount
@@ -28,6 +30,14 @@ def _status(db: Session, *, accounts_updated: int | None = None) -> QueueStatusO
     now = datetime.now(timezone.utc)
     held, _resume_at, reason = queue_hold(db, now, eff=eff)
     window_open, next_open = send_window_state(eff, now)
+    # Users see their own mail; the superadmin sees the whole queue.
+    if db.info.get(SUPERADMIN_KEY):
+        with unscoped(db):
+            return _status_counts(db, eff, held, reason, window_open, next_open, now, accounts_updated)
+    return _status_counts(db, eff, held, reason, window_open, next_open, now, accounts_updated)
+
+
+def _status_counts(db, eff, held, reason, window_open, next_open, now, accounts_updated) -> QueueStatusOut:
     counts = dict(
         db.execute(
             select(EmailJob.state, func.count())
@@ -63,7 +73,7 @@ def get_queue_status(db: Session = Depends(get_db)) -> QueueStatusOut:
     return _status(db)
 
 
-@router.put("/settings", response_model=QueueStatusOut)
+@router.put("/settings", response_model=QueueStatusOut, dependencies=[Depends(require_superadmin)])
 def save_queue_settings(payload: QueueSettingsIn, db: Session = Depends(get_db)) -> QueueStatusOut:
     row = get_queue_settings_row(db, create=True)
     data = payload.model_dump()
@@ -84,7 +94,7 @@ def save_queue_settings(payload: QueueSettingsIn, db: Session = Depends(get_db))
     return _status(db, accounts_updated=accounts_updated)
 
 
-@router.post("/pause", response_model=QueueStatusOut)
+@router.post("/pause", response_model=QueueStatusOut, dependencies=[Depends(require_superadmin)])
 def pause_queue(payload: QueuePauseIn, db: Session = Depends(get_db)) -> QueueStatusOut:
     row = get_queue_settings_row(db, create=True)
     if not row.paused:
@@ -95,7 +105,7 @@ def pause_queue(payload: QueuePauseIn, db: Session = Depends(get_db)) -> QueueSt
     return _status(db)
 
 
-@router.post("/resume", response_model=QueueStatusOut)
+@router.post("/resume", response_model=QueueStatusOut, dependencies=[Depends(require_superadmin)])
 def resume_queue(db: Session = Depends(get_db)) -> QueueStatusOut:
     row = get_queue_settings_row(db, create=True)
     row.paused = False

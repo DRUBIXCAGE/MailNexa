@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session, joinedload, selectinload
 from app.core.config import get_app_settings
 from app.core.crypto import CryptoConfigurationError, SecretDecryptionError
 from app.core.database import SessionLocal
+from app.core.tenancy import set_owner_scope
 from app.models.deliverability import BounceMailbox
 from app.models.email_job import EmailJob
 from app.models.import_batch import ImportBatch
@@ -196,6 +197,8 @@ def execute_email_job(
         ).scalar_one_or_none()
         if job is None:
             return {"status": "missing"}
+        # From here on this session only sees the job owner's SMTP accounts, templates and settings.
+        set_owner_scope(db, job.owner_id)
 
         if job.state in ("ACCEPTED", "SUPPRESSED", "CANCELLED", "UNKNOWN", "INVALID"):
             return {"status": "terminal_skip", "state": job.state}

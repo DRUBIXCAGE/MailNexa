@@ -15,6 +15,7 @@ from app.core.crypto import (
     decrypt_secret,
     encrypt_secret,
 )
+from app.core.auth import require_superadmin
 from app.core.database import get_db
 from app.models.deliverability import (
     AuthResult,
@@ -780,7 +781,7 @@ def get_auth_gate_status(
     )
 
 
-@router.post("/hooks/arf", response_model=HookIngestOut)
+@router.post("/hooks/arf", response_model=HookIngestOut, dependencies=[Depends(require_superadmin)])
 def ingest_arf_complaint(payload: ArfComplaintIn, db: Session = Depends(get_db)) -> HookIngestOut:
     """Parse RFC 5965 ARF feedback reports (or JSON complaint events) and auto-suppress complainers."""
     parsed = _extract_arf_fields(payload.raw_report) if payload.raw_report else {"fields": {}, "recipients": []}
@@ -838,7 +839,7 @@ def ingest_arf_complaint(payload: ArfComplaintIn, db: Session = Depends(get_db))
     return HookIngestOut(suppressed_addresses=suppressed, signal=_to_signal_out(sig))
 
 
-@router.post("/hooks/fbl-signals", response_model=HookIngestOut)
+@router.post("/hooks/fbl-signals", response_model=HookIngestOut, dependencies=[Depends(require_superadmin)])
 def ingest_fbl_signal(payload: FblSignalIn, db: Session = Depends(get_db)) -> HookIngestOut:
     """Ingest Google Postmaster / Microsoft SNDS / FBL reputation & complaint signals."""
     candidates: list[str] = []
@@ -892,7 +893,7 @@ def ingest_fbl_signal(payload: FblSignalIn, db: Session = Depends(get_db)) -> Ho
     return HookIngestOut(suppressed_addresses=suppressed, signal=_to_signal_out(sig))
 
 
-@router.get("/hooks/fbl-signals", response_model=list[DeliverabilitySignalOut])
+@router.get("/hooks/fbl-signals", response_model=list[DeliverabilitySignalOut], dependencies=[Depends(require_superadmin)])
 def list_fbl_signals(
     limit: int = Query(default=50, ge=1, le=200),
     db: Session = Depends(get_db),

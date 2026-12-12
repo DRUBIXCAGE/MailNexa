@@ -3,7 +3,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import Boolean, DateTime, String, Text, Uuid
+from sqlalchemy import ForeignKey, Boolean, DateTime, String, Text, Uuid
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base
@@ -19,6 +19,9 @@ class BillingProfile(Base):
     __tablename__ = "billing_profiles"
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    owner_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id"), nullable=True, index=True
+    )
     profile_name: Mapped[str] = mapped_column(String(120), nullable=False)
     business_name: Mapped[str] = mapped_column(String(255), nullable=False, default="")
     business_email: Mapped[str] = mapped_column(String(320), nullable=False, default="")

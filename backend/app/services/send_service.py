@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session, joinedload, selectinload
 from app.core.config import get_app_settings
 from app.core.crypto import CryptoConfigurationError, SecretDecryptionError, decrypt_secret
 from app.core.database import SessionLocal
+from app.core.tenancy import set_owner_scope
 from app.models.deliverability import BounceMailbox
 from app.models.email_job import EmailJob, SendBatch
 from app.models.import_batch import ImportBatch
@@ -542,6 +543,8 @@ def _process_single_job(job_id: uuid.UUID, *, base_temp_dir: Path) -> None:
             )
             .where(EmailJob.id == job_id)
         ).unique().scalar_one_or_none()
+        if job is not None:
+            set_owner_scope(db, job.owner_id)
 
         if job is None or job.state != "QUEUED":
             return

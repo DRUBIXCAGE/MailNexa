@@ -17,6 +17,9 @@ class SendBatch(Base):
     __tablename__ = "send_batches"
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    owner_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id"), nullable=True, index=True
+    )
     idempotency_key: Mapped[str] = mapped_column(String(128), nullable=False, unique=True, index=True)
     total_jobs: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     invoice_output_override: Mapped[str | None] = mapped_column(String(24), nullable=True)
@@ -36,6 +39,9 @@ class EmailJob(Base):
     __tablename__ = "email_jobs"
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    owner_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id"), nullable=True, index=True
+    )
     batch_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("send_batches.id", ondelete="SET NULL"), nullable=True, index=True
     )

@@ -4,7 +4,7 @@ import uuid
 
 import pytest
 
-from app.core.auth import get_current_user
+from app.core.auth import get_current_user, owner_scope
 from app.core.config import get_app_settings
 from app.main import app as fastapi_app
 from app.models.user import ROLE_SUPERADMIN, User
@@ -52,6 +52,7 @@ def _logged_in_test_user(request: pytest.FixtureRequest):
     """
     if request.node.get_closest_marker("real_auth"):
         fastapi_app.dependency_overrides.pop(get_current_user, None)
+        fastapi_app.dependency_overrides.pop(owner_scope, None)
         yield
         return
     fake = User(
@@ -59,5 +60,8 @@ def _logged_in_test_user(request: pytest.FixtureRequest):
         role=ROLE_SUPERADMIN, is_active=True, must_change_password=False,
     )
     fastapi_app.dependency_overrides[get_current_user] = lambda: fake
+    # Feature tests predate multi-user data: run them without per-owner filtering.
+    fastapi_app.dependency_overrides[owner_scope] = lambda: fake
     yield
     fastapi_app.dependency_overrides.pop(get_current_user, None)
+    fastapi_app.dependency_overrides.pop(owner_scope, None)

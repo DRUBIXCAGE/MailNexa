@@ -250,7 +250,9 @@ def ensure_superadmin_from_env(db: Session) -> str:
 
     Never overwrites an existing superadmin. Returns a short status word for logging.
     """
-    if get_superadmin(db) is not None:
+    existing_admin = get_superadmin(db)
+    if existing_admin is not None:
+        claim_unowned_rows(db, existing_admin.id)
         return "exists"
     settings = get_app_settings()
     email, password = settings.superadmin_email.strip(), settings.superadmin_password
@@ -265,6 +267,7 @@ def ensure_superadmin_from_env(db: Session) -> str:
             existing.role = ROLE_SUPERADMIN
             existing.is_active = True
             db.commit()
+            claim_unowned_rows(db, existing.id)
             logger.info("superadmin_promoted user_id=%s", existing.id)
             return "promoted"
         create_user(
@@ -276,5 +279,24 @@ def ensure_superadmin_from_env(db: Session) -> str:
         db.rollback()
         logger.error("Superadmin from .env was not created: %s", exc)
         return "invalid_env"
+    admin = get_superadmin(db)
+    if admin is not None:
+        claim_unowned_rows(db, admin.id)
     logger.info("superadmin_created email=%s", normalize_login_email(email))
     return "created"
+
+
+def claim_unowned_rows(db: Session, owner_id: uuid.UUID) -> int:
+    """Give rows without an owner (data from before the login system) to the superadmin."""
+    from sqlalchemy import update
+
+    from app.core.tenancy import owned_models
+
+    total = 0
+    for model in owned_models():
+        res = db.execute(update(model).where(model.owner_id.is_(None)).values(owner_id=owner_id))
+        total += res.rowcount or 0
+    db.commit()
+    if total:
+        logger.info("claimed_unowned_rows owner_id=%s rows=%s", owner_id, total)
+    return total
