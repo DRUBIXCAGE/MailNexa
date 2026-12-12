@@ -23,6 +23,9 @@ class QueueSettingsOut(BaseModel):
     window_end: str
     window_tz: str
     auto_fix_emails: bool = True
+    contact_telegram: str | None = None
+    contact_whatsapp: str | None = None
+    credits_note: str | None = None
 
 
 class QueueSettingsIn(BaseModel):
@@ -37,6 +40,9 @@ class QueueSettingsIn(BaseModel):
     window_end: str = "20:00"
     window_tz: str = "Asia/Kolkata"
     auto_fix_emails: bool = True
+    contact_telegram: str | None = Field(default=None, max_length=100)
+    contact_whatsapp: str | None = Field(default=None, max_length=30)
+    credits_note: str | None = Field(default=None, max_length=1000)
     apply_limits_to_all_accounts: bool = False
 
     @field_validator("window_start", "window_end")

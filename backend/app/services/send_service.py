@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session, joinedload, selectinload
 from app.core.config import get_app_settings
 from app.core.crypto import CryptoConfigurationError, SecretDecryptionError, decrypt_secret
 from app.core.database import SessionLocal
-from app.core.tenancy import set_owner_scope
+from app.core.tenancy import current_owner, set_owner_scope
 from app.models.deliverability import BounceMailbox
 from app.models.email_job import EmailJob, SendBatch
 from app.models.import_batch import ImportBatch
@@ -35,6 +35,7 @@ from app.modules.templates.html_engine import (
     resolve_business_profile,
 )
 from app.modules.templates.renderer import render_invoice_pdf_to_temp_for_order, resolve_render_target
+from app.services.credit_service import require_credits
 from app.services.invoice_pdf_service import (
     cleanup_job_temp_dir,
     sweep_stale_temp_invoices,
@@ -221,6 +222,8 @@ def create_send_batch(
 
     distinct_accts = {aid for aid in resolved_acct_ids if aid is not None}
     batch_acct_id = next(iter(distinct_accts)) if len(distinct_accts) == 1 else None
+
+    require_credits(db, current_owner(db), len(eligible_orders))
 
     batch = SendBatch(
         idempotency_key=idempotency_key,
@@ -725,6 +728,8 @@ def resend_from_history(
         if existing_job is not None:
             return existing_job
 
+    require_credits(db, orig.owner_id, 1)
+
     batch = SendBatch(
         idempotency_key=idem,
         total_jobs=1,
@@ -788,6 +793,7 @@ def send_test_email_to_self(
     recipient_override: str | None = None,
     smtp_account_id: uuid.UUID | None = None,
 ) -> EmailJob:
+    require_credits(db, current_owner(db), 1)
     cfg = load_smtp_config(db, smtp_account_id=smtp_account_id)
     recipient = (recipient_override or cfg.sender_email).strip().lower()
 

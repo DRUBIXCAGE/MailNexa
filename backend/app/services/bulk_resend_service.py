@@ -24,6 +24,8 @@ from app.models.smtp_account import SmtpAccount
 from app.modules.queue.outbox import enqueue_outbox_event
 from app.modules.queue.queue_settings import load_effective_queue_settings
 from app.modules.queue.suppression import is_suppressed, normalize_email, remove_suppression
+from app.core.tenancy import current_owner
+from app.services.credit_service import require_credits
 from app.services.email_autocorrect import suggest_email_correction
 from app.services.email_validation import validate_recipient_email
 from app.services.order_service import _derive_pool_identity, _record_audit, rebind_order_email
@@ -238,6 +240,9 @@ def bulk_resend(
     to_send = [(i, o) for i, o in plan if i.action == "send" and o is not None]
     if not to_send:
         raise ValueError("Nothing to resend: every selected item was skipped. See the reasons in the preview.")
+    # Prepaid: replaced queued mail frees its reserved credit.
+    replaced = sum(len(i.supersedes_job_ids) for i, _o in to_send)
+    require_credits(db, current_owner(db), len(to_send) - replaced)
 
     now = datetime.now(timezone.utc)
     sched = scheduled_at.astimezone(timezone.utc) if scheduled_at and scheduled_at.tzinfo else (

@@ -9,6 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.api import (
     auth,
     automation,
+    credits,
     billing_profiles,
     dashboard,
     deliverability,
@@ -90,6 +91,7 @@ for _router in (
     deliverability.router,
     queue.router,
     templates.router,
+    credits.router,
 ):
     app.include_router(_router, dependencies=_own_data)
 

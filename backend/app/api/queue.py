@@ -16,6 +16,7 @@ from app.modules.queue.queue_settings import (
     get_queue_settings_row,
     load_effective_queue_settings,
     queue_hold,
+    release_held_jobs,
     send_window_state,
 )
 from app.schemas.queue import QueuePauseIn, QueueSettingsIn, QueueSettingsOut, QueueStatusOut
@@ -78,6 +79,12 @@ def save_queue_settings(payload: QueueSettingsIn, db: Session = Depends(get_db))
     row = get_queue_settings_row(db, create=True)
     data = payload.model_dump()
     apply_all = data.pop("apply_limits_to_all_accounts")
+    # Contact details are only changed when the request includes them.
+    for key in ("contact_telegram", "contact_whatsapp", "credits_note"):
+        if key not in payload.model_fields_set:
+            data.pop(key)
+        elif isinstance(data[key], str):
+            data[key] = data[key].strip() or None
     for key, value in data.items():
         setattr(row, key, value)
     accounts_updated = None
@@ -117,31 +124,9 @@ def resume_queue(db: Session = Depends(get_db)) -> QueueStatusOut:
 
 
 def _release_held_jobs(db: Session) -> int:
-    """After resume / settings change: jobs a worker put back because of the hold go out now
-    (if the queue is no longer held) instead of waiting for their re-check time."""
+    """After resume / settings change, held jobs go out now (if the queue is no longer held)."""
     held, _resume_at, _reason = queue_hold(db)
     if held:
         return 0
-    now = datetime.now(timezone.utc)
-    jobs = list(
-        db.execute(
-            select(EmailJob).where(
-                EmailJob.state == "QUEUED",
-                or_(*[EmailJob.error_detail.like(f"{m}%") for m in HOLD_MARKERS]),
-            )
-        ).scalars()
-    )
-    if not jobs:
-        return 0
-    ids = [str(j.id) for j in jobs]
-    db.execute(
-        update(Outbox)
-        .where(Outbox.aggregate_id.in_(ids), Outbox.status == "pending", Outbox.available_at > now)
-        .values(available_at=now)
-        .execution_options(synchronize_session=False)
-    )
-    for job in jobs:
-        job.next_attempt_at = None
-        job.error_detail = None
-    db.commit()
-    return len(jobs)
+    with unscoped(db):
+        return release_held_jobs(db, HOLD_MARKERS)

@@ -76,3 +76,7 @@ __all__ = [
 from app.core.tenancy import install as _install_tenancy  # noqa: E402
 
 _install_tenancy()
+
+from app.services.credit_service import install as _install_credits  # noqa: E402
+
+_install_credits()

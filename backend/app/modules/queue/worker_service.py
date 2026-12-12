@@ -39,6 +39,7 @@ from app.modules.templates.html_engine import (
     resolve_business_profile,
 )
 from app.modules.templates.renderer import render_invoice_pdf_to_temp_for_order, resolve_render_target
+from app.services.credit_service import OUT_OF_CREDITS, contact_hint, credit_status
 from app.services.email_autocorrect import suggest_email_correction
 from app.services.email_validation import validate_recipient_email
 from app.services.invoice_pdf_service import cleanup_job_temp_dir, sweep_stale_temp_invoices
@@ -227,6 +228,17 @@ def execute_email_job(
             db.commit()
             logger.info("queue_hold_deferred job_id=%s until=%s reason=%s", job.id, retry_dt.isoformat(), hold_reason)
             return {"status": "held", "available_at": retry_dt.isoformat(), "reason": hold_reason}
+
+        # 1b'. Prepaid credits: with no credits left, the owner's mail waits (no attempt used)
+        # until the superadmin tops up, which releases it right away.
+        if not job.is_test_email:
+            credits = credit_status(db, job.owner_id)
+            if not credits.unlimited and credits.balance <= 0:
+                retry_dt = datetime.now(timezone.utc) + timedelta(minutes=10)
+                _defer_job(db, job, purpose, retry_dt, f"{OUT_OF_CREDITS}: {contact_hint(db)}")
+                db.commit()
+                logger.info("credits_hold job_id=%s owner_id=%s", job.id, job.owner_id)
+                return {"status": "held", "available_at": retry_dt.isoformat(), "reason": OUT_OF_CREDITS}
 
         # 1c. Fix obvious recipient typos (".con" -> ".com", "gmial.com" -> "gmail.com") before checks
         if queue_eff.auto_fix_emails and job.order is not None and not job.is_test_email:

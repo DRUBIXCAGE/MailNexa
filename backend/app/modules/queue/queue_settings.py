@@ -39,6 +39,9 @@ class EffectiveQueueSettings:
     window_end: str
     window_tz: str
     auto_fix_emails: bool = True
+    contact_telegram: str | None = None
+    contact_whatsapp: str | None = None
+    credits_note: str | None = None
 
 
 def parse_hhmm(value: str) -> time:
@@ -88,6 +91,9 @@ def load_effective_queue_settings(db: Session) -> EffectiveQueueSettings:
         window_end=row.window_end if row is not None else "20:00",
         window_tz=row.window_tz if row is not None else "Asia/Kolkata",
         auto_fix_emails=bool(row.auto_fix_emails) if row is not None and row.auto_fix_emails is not None else True,
+        contact_telegram=row.contact_telegram if row is not None else None,
+        contact_whatsapp=row.contact_whatsapp if row is not None else None,
+        credits_note=row.credits_note if row is not None else None,
     )
 
 
@@ -143,3 +149,35 @@ def queue_hold(
 def compute_backoff(attempt_number: int, eff: EffectiveQueueSettings, jitter: float) -> float:
     base = min(float(eff.retry_max_seconds), float(eff.retry_base_seconds) * (2 ** max(0, attempt_number - 1)))
     return round(base + jitter, 2)
+
+
+def release_held_jobs(db: Session, markers: tuple[str, ...], *, owner_id=None) -> int:
+    """Jobs a worker put back (paused queue, sending hours, no credits) go out now instead of
+    waiting for their re-check time. Optionally only one owner's jobs."""
+    from sqlalchemy import or_, update
+
+    from app.models.email_job import EmailJob
+    from app.models.reliability import Outbox
+
+    now = datetime.now(timezone.utc)
+    stmt = select(EmailJob).where(
+        EmailJob.state == "QUEUED",
+        or_(*[EmailJob.error_detail.like(f"{m}%") for m in markers]),
+    )
+    if owner_id is not None:
+        stmt = stmt.where(EmailJob.owner_id == owner_id)
+    jobs = list(db.execute(stmt).scalars())
+    if not jobs:
+        return 0
+    ids = [str(j.id) for j in jobs]
+    db.execute(
+        update(Outbox)
+        .where(Outbox.aggregate_id.in_(ids), Outbox.status == "pending", Outbox.available_at > now)
+        .values(available_at=now)
+        .execution_options(synchronize_session=False)
+    )
+    for job in jobs:
+        job.next_attempt_at = None
+        job.error_detail = None
+    db.commit()
+    return len(jobs)

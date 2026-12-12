@@ -32,7 +32,8 @@ def _client(email: str, password: str) -> TestClient:
 
 
 @pytest.fixture()
-def users(test_env, monkeypatch):  # noqa: F811
+def fresh_users(test_env, monkeypatch):  # noqa: F811
+    """Superadmin + Alice + Bob, users with 0 credits."""
     _client0, SessionMaker, mp = test_env
     mp.setenv("SUPERADMIN_EMAIL", ADMIN[0])
     mp.setenv("SUPERADMIN_PASSWORD", ADMIN[1])
@@ -52,6 +53,14 @@ def users(test_env, monkeypatch):  # noqa: F811
         "ids": ids,
         "Session": SessionMaker,
     }
+
+
+@pytest.fixture()
+def users(fresh_users):
+    """Same, with enough credits that sending is never the limit."""
+    for uid in fresh_users["ids"].values():
+        fresh_users["admin"].post(f"/api/users/{uid}/credits", json={"delta": 1000, "note": "test"})
+    return fresh_users
 
 
 def test_users_only_see_their_own_records(users):
