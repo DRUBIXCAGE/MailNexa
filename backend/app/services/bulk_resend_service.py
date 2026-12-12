@@ -24,8 +24,9 @@ from app.models.smtp_account import SmtpAccount
 from app.modules.queue.outbox import enqueue_outbox_event
 from app.modules.queue.queue_settings import load_effective_queue_settings
 from app.modules.queue.suppression import is_suppressed, normalize_email, remove_suppression
+from app.services.email_autocorrect import suggest_email_correction
 from app.services.email_validation import validate_recipient_email
-from app.services.order_service import _derive_pool_identity, _record_audit
+from app.services.order_service import _derive_pool_identity, _record_audit, rebind_order_email
 from app.services.send_service import _generate_unsubscribe_token, load_smtp_config
 from app.services.smtp_account_service import load_smtp_config_for_account
 
@@ -138,6 +139,7 @@ def plan_bulk_resend(
             active_jobs.setdefault(j.order_id, []).append(j)
 
     overrides = {k: v for k, v in (recipient_overrides or {}).items() if v and v.strip()}
+    auto_fix = load_effective_queue_settings(db).auto_fix_emails
     plan: list[tuple[ResendItem, Order | None]] = [(i, None) for i in pre_skipped]
     for oid in ids:
         order = orders.get(oid)
@@ -171,6 +173,14 @@ def plan_bulk_resend(
                 item.new_recipient = fixed
                 address = fixed
         else:
+            fix = suggest_email_correction(address) if auto_fix else None
+            if fix is not None:
+                fixed, fix_problem = _check_address(fix.corrected)
+                if fixed is not None and fix_problem is None and fixed != normalize_email(address):
+                    item.new_recipient = fixed
+                    item.reason = f"Auto-corrected {address} -> {fixed} ({fix.reason})"
+                    item.issues.append("autocorrected")
+                    address = fixed
             _norm, problem = _check_address(address)
             if problem:
                 item.issues.append("invalid")
@@ -186,39 +196,6 @@ def plan_bulk_resend(
                 item.action = "skip"
                 item.reason = f"Suppressed ({sup.reason}). Tick 'remove from suppression list' to send anyway."
     return plan, target_acct
-
-
-def _rebind_order_email(db: Session, order: Order, new_email: str) -> None:
-    old_email = order.customer.email
-    existing = db.execute(select(Customer).where(Customer.email == new_email)).scalar_one_or_none()
-    if existing is not None:
-        order.customer_id = existing.id
-        order.customer = existing
-    else:
-        shared = db.execute(
-            select(Order.id).where(Order.customer_id == order.customer_id, Order.id != order.id).limit(1)
-        ).first()
-        if shared is None:
-            order.customer.email = new_email
-        else:
-            src = order.customer
-            new_cust = Customer(
-                name=src.name, email=new_email, address=src.address,
-                company=src.company, gstin=src.gstin, phone=src.phone,
-            )
-            db.add(new_cust)
-            db.flush()
-            order.customer_id = new_cust.id
-            order.customer = new_cust
-    _record_audit(
-        db,
-        order_id=order.id,
-        action="EDIT_ORDER_CONTACT",
-        field_name="customer_email",
-        old_value=old_email,
-        new_value=new_email,
-        reason="Corrected during bulk resend",
-    )
 
 
 def bulk_resend(
@@ -287,7 +264,7 @@ def bulk_resend(
     superseded_ids: list[uuid.UUID] = []
     for item, order in to_send:
         if item.new_recipient:
-            _rebind_order_email(db, order, item.new_recipient)
+            rebind_order_email(db, order, item.new_recipient, reason=item.reason if item.reason and item.reason.startswith('Auto-corrected') else 'Corrected during bulk resend')
             item.recipient = item.new_recipient
         if item.lift_suppression:
             remove_suppression(

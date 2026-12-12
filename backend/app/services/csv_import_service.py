@@ -9,6 +9,7 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 from email_validator import EmailNotValidError, validate_email
 
+from app.services.email_autocorrect import EmailCorrection, suggest_email_correction
 from app.services.email_validation import validate_recipient_email
 
 REQUIRED_FIELDS = (
@@ -148,7 +149,12 @@ def parse_csv_upload(content: bytes) -> tuple[list[str], list[dict[str, str]]]:
 
 def _explain_email_error(raw_email: str) -> str:
     outcome = validate_recipient_email(raw_email)
-    return "" if outcome.valid else outcome.reason
+    if outcome.valid:
+        return ""
+    hint = suggest_email_correction(raw_email)
+    if hint is not None and validate_recipient_email(hint.corrected).valid:
+        return f"{outcome.reason} Did you mean {hint.corrected}?"
+    return outcome.reason
 
 
 def _parse_decimal(
@@ -205,12 +211,15 @@ class RowValidationResult:
     mapped: dict[str, str] | None
     errors: list[dict[str, str]]
     is_valid: bool
+    email_correction: EmailCorrection | None = None
 
 
 def validate_csv_row(
     row_number: int,
     raw_row: dict[str, str],
     mapping: dict[str, str | None],
+    *,
+    autocorrect_email: bool = True,
 ) -> RowValidationResult:
     def get_val(target: str) -> str:
         col = mapping.get(target)
@@ -223,6 +232,12 @@ def validate_csv_row(
     customer_name = get_val("customer_name") or "Customer"
 
     raw_email = get_val("customer_email")
+    email_correction = suggest_email_correction(raw_email) if autocorrect_email else None
+    if email_correction is not None:
+        if validate_recipient_email(email_correction.corrected).valid:
+            raw_email = email_correction.corrected
+        else:
+            email_correction = None
     email_err = _explain_email_error(raw_email)
     normalized_email = ""
     if email_err:
@@ -357,6 +372,7 @@ def validate_csv_row(
         mapped=mapped,
         errors=[],
         is_valid=True,
+        email_correction=email_correction,
     )
 
 

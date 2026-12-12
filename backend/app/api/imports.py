@@ -26,8 +26,10 @@ from app.schemas.imports import (
     ImportValidateIn,
     ImportValidateOut,
     RejectedRowOut,
+    EmailCorrectionOut,
     RowErrorOut,
 )
+from app.modules.queue.queue_settings import load_effective_queue_settings
 from app.services.csv_import_service import (
     ALL_TARGET_FIELDS,
     REQUIRED_FIELDS,
@@ -386,9 +388,20 @@ def validate_import_batch(
     valid_count = 0
     rejected_count = 0
 
+    auto_fix = load_effective_queue_settings(db).auto_fix_emails
+    email_corrections: list[EmailCorrectionOut] = []
     for row in rows:
-        result = validate_csv_row(row.row_number, row.raw_json, cleaned_mapping)
+        result = validate_csv_row(row.row_number, row.raw_json, cleaned_mapping, autocorrect_email=auto_fix)
         if result.is_valid and result.mapped is not None:
+            if result.email_correction is not None:
+                email_corrections.append(
+                    EmailCorrectionOut(
+                        row_number=row.row_number,
+                        original=result.email_correction.original,
+                        corrected=result.mapped["customer_email"],
+                        reason=result.email_correction.reason,
+                    )
+                )
             row.mapped_json = result.mapped
             row.errors_json = []
             row.outcome = "VALID"
@@ -450,6 +463,7 @@ def validate_import_batch(
         missing_required_fields=[],
         rejected_preview=rejected_preview,
         grouped_orders=grouped_orders,
+        email_corrections=email_corrections,
     )
 
 

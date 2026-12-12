@@ -22,6 +22,7 @@ class QueueSettingsOut(BaseModel):
     window_start: str
     window_end: str
     window_tz: str
+    auto_fix_emails: bool = True
 
 
 class QueueSettingsIn(BaseModel):
@@ -35,6 +36,7 @@ class QueueSettingsIn(BaseModel):
     window_start: str = "09:00"
     window_end: str = "20:00"
     window_tz: str = "Asia/Kolkata"
+    auto_fix_emails: bool = True
     apply_limits_to_all_accounts: bool = False
 
     @field_validator("window_start", "window_end")

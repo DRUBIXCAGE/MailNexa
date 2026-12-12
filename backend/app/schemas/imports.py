@@ -50,6 +50,13 @@ class RowErrorOut(BaseModel):
     message: str
 
 
+class EmailCorrectionOut(BaseModel):
+    row_number: int
+    original: str
+    corrected: str
+    reason: str
+
+
 class RejectedRowOut(BaseModel):
     row_number: int
     raw_data: dict[str, str]
@@ -95,6 +102,7 @@ class ImportValidateOut(BaseModel):
     missing_required_fields: list[str]
     rejected_preview: list[RejectedRowOut]
     grouped_orders: list[GroupedOrderPreviewOut]
+    email_corrections: list[EmailCorrectionOut] = Field(default_factory=list)
 
 
 class ImportCommitOut(BaseModel):

@@ -41,6 +41,9 @@ class QueueSettings(Base):
     window_end: Mapped[str] = mapped_column(String(5), nullable=False, default="20:00")
     window_tz: Mapped[str] = mapped_column(String(64), nullable=False, default="Asia/Kolkata")
 
+    # Fix obvious recipient typos (".con" -> ".com", "gmial.com" -> "gmail.com") before sending
+    auto_fix_emails: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
     )

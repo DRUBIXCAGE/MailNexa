@@ -556,6 +556,14 @@ export interface ImportValidateResponse {
   missing_required_fields: string[];
   rejected_preview: RejectedRow[];
   grouped_orders: GroupedOrderPreview[];
+  email_corrections?: EmailCorrection[];
+}
+
+export interface EmailCorrection {
+  row_number: number;
+  original: string;
+  corrected: string;
+  reason: string;
 }
 
 export interface ImportCommitResponse {
@@ -933,6 +941,7 @@ export interface QueueSettings {
   window_start: string;
   window_end: string;
   window_tz: string;
+  auto_fix_emails: boolean;
 }
 
 export type QueueSettingsInput = Omit<QueueSettings, "paused" | "paused_reason" | "paused_at"> & {

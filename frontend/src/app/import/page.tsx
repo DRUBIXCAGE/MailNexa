@@ -488,6 +488,25 @@ export default function ImportPage() {
             </div>
           </div>
 
+          {(validation.email_corrections?.length ?? 0) > 0 && (
+            <div className="rounded-lg border border-[var(--success)] bg-[var(--bg-surface)] p-4">
+              <h3 className="text-sm font-semibold text-[var(--success)]">
+                Email typos fixed automatically ({validation.email_corrections!.length})
+              </h3>
+              <ul className="mt-2 max-h-48 space-y-1 overflow-y-auto text-sm text-[var(--text-primary)]">
+                {validation.email_corrections!.map((c) => (
+                  <li key={c.row_number}>
+                    Row {c.row_number}: <span className="line-through opacity-70">{c.original}</span> →{" "}
+                    <span className="font-semibold">{c.corrected}</span>
+                  </li>
+                ))}
+              </ul>
+              <p className="mt-2 text-xs text-[var(--text-secondary)]">
+                Turn this off under Queue → Email typos if you want these rows kept as typed.
+              </p>
+            </div>
+          )}
+
           {validation.rejected_preview.length > 0 && (
             <div className="rounded-lg border border-[var(--danger)] bg-[var(--danger-bg)] p-4">
               <h3 className="text-sm font-semibold text-[var(--danger)]">

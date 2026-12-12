@@ -38,6 +38,7 @@ class EffectiveQueueSettings:
     window_start: str
     window_end: str
     window_tz: str
+    auto_fix_emails: bool = True
 
 
 def parse_hhmm(value: str) -> time:
@@ -86,6 +87,7 @@ def load_effective_queue_settings(db: Session) -> EffectiveQueueSettings:
         window_start=row.window_start if row is not None else "09:00",
         window_end=row.window_end if row is not None else "20:00",
         window_tz=row.window_tz if row is not None else "Asia/Kolkata",
+        auto_fix_emails=bool(row.auto_fix_emails) if row is not None and row.auto_fix_emails is not None else True,
     )
 
 

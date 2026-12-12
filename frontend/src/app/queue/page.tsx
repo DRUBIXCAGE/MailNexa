@@ -301,6 +301,27 @@ export default function QueueSettingsPage() {
         </div>
       </section>
 
+      {/* Email typo auto-fix */}
+      <section className={card} aria-label="Email typos">
+        <div className="flex items-center justify-between gap-3">
+          <h2 className="text-base font-semibold text-[var(--text-primary)]">Email typos</h2>
+          <label className="flex items-center gap-2 text-sm font-medium text-[var(--text-primary)]">
+            <input
+              type="checkbox"
+              checked={form.auto_fix_emails}
+              onChange={(e) => set("auto_fix_emails", e.target.checked)}
+              className="h-4 w-4 accent-[var(--accent)]"
+            />
+            Fix obvious typos automatically
+          </label>
+        </div>
+        <p className={hint}>
+          Before sending, and on CSV import, corrects endings like <b>.con</b>, <b>.cmo</b>, <b>.comm</b>, <b>,com</b> to{" "}
+          <b>.com</b>, and misspelled providers like <b>gmial.com</b> or <b>gmail.co</b> to <b>gmail.com</b>. Each fix is
+          saved in the order&apos;s history. Unclear addresses are never guessed.
+        </p>
+      </section>
+
       {/* Sending hours */}
       <section className={card} aria-label="Sending hours">
         <div className="flex items-center justify-between gap-3">

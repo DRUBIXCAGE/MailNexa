@@ -925,3 +925,37 @@ def bulk_cancel_orders(
         "cancelled_order_numbers": cancelled_numbers,
         "skipped_order_numbers": skipped_numbers,
     }
+
+
+def rebind_order_email(db: Session, order: Order, new_email: str, *, reason: str) -> None:
+    """Point an order at new_email without changing other orders that share its customer."""
+    old_email = order.customer.email
+    existing = db.execute(select(Customer).where(Customer.email == new_email)).scalar_one_or_none()
+    if existing is not None:
+        order.customer_id = existing.id
+        order.customer = existing
+    else:
+        shared = db.execute(
+            select(Order.id).where(Order.customer_id == order.customer_id, Order.id != order.id).limit(1)
+        ).first()
+        if shared is None:
+            order.customer.email = new_email
+        else:
+            src = order.customer
+            new_cust = Customer(
+                name=src.name, email=new_email, address=src.address,
+                company=src.company, gstin=src.gstin, phone=src.phone,
+            )
+            db.add(new_cust)
+            db.flush()
+            order.customer_id = new_cust.id
+            order.customer = new_cust
+    _record_audit(
+        db,
+        order_id=order.id,
+        action="EDIT_ORDER_CONTACT",
+        field_name="customer_email",
+        old_value=old_email,
+        new_value=new_email,
+        reason=reason,
+    )

@@ -100,7 +100,7 @@ def test_bulk_resend_fixes_invalid_email_and_lifts_suppression(test_env):
         by_email = {o["customer_email"]: o["id"] for o in client.get("/api/orders").json()}
         oid_bad, oid_sup = by_email["bad@dest.com"], by_email["sup@dest.com"]
         with SessionMaker() as db:
-            db.get(Order, uuid.UUID(oid_bad)).customer.email = "bad@@dest..com"
+            db.get(Order, uuid.UUID(oid_bad)).customer.email = "bad@dest"
             db.add(Suppression(address="sup@dest.com", reason="bounce", detail="test"))
             db.commit()
 

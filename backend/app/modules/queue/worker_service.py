@@ -38,9 +38,10 @@ from app.modules.templates.html_engine import (
     resolve_business_profile,
 )
 from app.modules.templates.renderer import render_invoice_pdf_to_temp_for_order, resolve_render_target
+from app.services.email_autocorrect import suggest_email_correction
 from app.services.email_validation import validate_recipient_email
 from app.services.invoice_pdf_service import cleanup_job_temp_dir, sweep_stale_temp_invoices
-from app.services.order_service import record_order_audit
+from app.services.order_service import rebind_order_email, record_order_audit
 from app.services.send_service import load_smtp_config
 from app.services.smtp_account_service import (
     load_smtp_config_for_account,
@@ -223,6 +224,26 @@ def execute_email_job(
             db.commit()
             logger.info("queue_hold_deferred job_id=%s until=%s reason=%s", job.id, retry_dt.isoformat(), hold_reason)
             return {"status": "held", "available_at": retry_dt.isoformat(), "reason": hold_reason}
+
+        # 1c. Fix obvious recipient typos (".con" -> ".com", "gmial.com" -> "gmail.com") before checks
+        if queue_eff.auto_fix_emails and job.order is not None and not job.is_test_email:
+            fix = suggest_email_correction(job.recipient)
+            if fix is not None:
+                fixed_verdict = validate_recipient_email(fix.corrected)
+                if fixed_verdict.valid and fixed_verdict.normalized_email != job.recipient.strip().lower():
+                    old_recipient = job.recipient
+                    rebind_order_email(
+                        db,
+                        job.order,
+                        fixed_verdict.normalized_email,
+                        reason=f"Auto-corrected before sending ({fix.reason})",
+                    )
+                    job.recipient = fixed_verdict.normalized_email
+                    db.flush()
+                    logger.info(
+                        "recipient_autocorrected job_id=%s from=%s to=%s reason=%s",
+                        job.id, old_recipient, job.recipient, fix.reason,
+                    )
 
         # 2. Automatic suppression check
         sup = is_suppressed(db, job.recipient)

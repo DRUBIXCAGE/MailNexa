@@ -308,7 +308,10 @@ export function BulkResendDialog({ open, jobIds, orderIds, accounts, onClose, on
                         </span>
                       )}
                       {item.new_recipient && (
-                        <div className="text-xs text-[var(--success)]">Will update to {item.new_recipient}</div>
+                        <div className="text-xs text-[var(--success)]">
+                          {item.issues.includes("autocorrected") ? "Typo auto-fixed → " : "Will update to "}
+                          {item.new_recipient}
+                        </div>
                       )}
                     </td>
                     <td>
